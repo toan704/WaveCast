@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 520" width="1200" height="520" role="img" aria-label="WaveCast Bidirectional Lossless Audio Architecture">
+  <defs>
+    <marker id="arrBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#1a73e8"/>
+    </marker>
+    <marker id="arrGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#188038"/>
+    </marker>
+    <marker id="arrGray" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#5f6368"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="1200" height="520" rx="14" fill="#ffffff" stroke="#dadce0" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="32" y="42" fill="#202124" font-family="Segoe UI, Roboto, sans-serif" font-size="20" font-weight="700">Kiến trúc đường truyền âm thanh hai chiều (Zero-Crackle Float32 Pipeline)</text>
+  <text x="32" y="64" fill="#5f6368" font-family="Segoe UI, Roboto, sans-serif" font-size="13">Một kết nối WebSocket duy nhất • Tách luồng thu/phát WASAPI khỏi mạng • Bù trôi xung nhịp mềm ±0.2%</text>
+
+  <!-- Column 1: Windows PC -->
+  <rect x="28" y="88" width="380" height="404" rx="12" fill="#f8f9fa" stroke="#dadce0" stroke-width="1.2"/>
+  <text x="48" y="116" fill="#1a73e8" font-family="Segoe UI, Roboto, sans-serif" font-size="14" font-weight="700">WINDOWS PC (agent.py + bridge_core.py)</text>
+
+  <!-- PC Speaker Capture Box -->
+  <rect x="46" y="134" width="344" height="96" rx="8" fill="#ffffff" stroke="#1a73e8" stroke-width="1.5"/>
+  <text x="62" y="158" fill="#202124" font-family="Segoe UI, Roboto, sans-serif" font-size="13.5" font-weight="700">WASAPI Loopback Capture</text>
+  <text x="62" y="178" fill="#5f6368" font-family="Segoe UI, Roboto, sans-serif" font-size="12">• Buffer 120 ms • Timer Windows 1 ms (winmm)</text>
+  <text x="62" y="196" fill="#5f6368" font-family="Segoe UI, Roboto, sans-serif" font-size="12">• Stereo 2ch IEEE Float32 (48 kHz) • Fade-out mượt</text>
+  <text x="62" y="214" fill="#1a73e8" font-family="Segoe UI, Roboto, sans-serif" font-size="11.5" font-weight="600">→ Async Queue (maxsize=12, không chặn WASAPI)</text>
+
+  <!-- PC MicSink Box -->
+  <rect x="46" y="248" width="344" height="114" rx="8" fill="#ffffff" stroke="#188038" stroke-width="1.5"/>
+  <text x="62" y="272" fill="#202124" font-family="Segoe UI, Roboto, sans-serif" font-size="13.5" font-weight="700">MicSink → VB-Audio Virtual Cable</text>
+  <text x="62" y="292" fill="#5f6368" font-family="Segoe UI, Roboto, sans-serif" font-size="12">• Ring Buffer 60 ms prebuffer + WASAPI 120 ms</text>
+  <text x="62" y="310" fill="#5f6368" font-family="Segoe UI, Roboto, sans-serif" font-size="12">• Nội suy bù trôi ±0.2% + Crossfade 128 mẫu</text>
+  <text x="62" y="328" fill="#5f6368" font-family="Segoe UI, Roboto, sans-serif" font-size="12">• CABLE Input → CABLE Output (Meet / Zalo / Teams)</text>
+  <text x="62" y="346" fill="#188038" font-family="Segoe UI, Roboto, sans-serif" font-size="11.5" font-weight="600">• CaptureWatcher (pycaw): tự bật/tắt mic sau 8 s nghỉ</text>
+
+  <!-- Local Console Box -->
+  <rect x="46" y="380" width="344" height="94" rx="8" fill="#ffffff" stroke="#dadce0" stroke-width="1.2"/>
+  <text x="62" y="404" fill="#202124" font-family="Segoe UI, Roboto, sans-serif" font-size="13.5" font-weight="700">Bảng điều khiển cục bộ (WebView2 + Tray)</text>
+  <text x="62" y="424" fill="#5f6368" font-family="Segoe UI, Roboto, sans-serif" font-size="12">• HTTP chỉ lắng nghe 127.0.0.1:55581 (local_only)</text>
+  <text x="62" y="442" fill="#5f6368" font-family="Segoe UI, Roboto, sans-serif" font-size="12">• QR code, chọn loa/micro, chỉnh gain, bật Cloudflare</text>
+  <text x="62" y="460" fill="#5f6368" font-family="Segoe UI, Roboto, sans-serif" font-size="12">• Đóng cửa sổ = ẩn xuống khay, hỗ trợ HKCU Run</text>
+
+  <!-- Column 2: Transport -->
+  <rect x="456" y="134" width="288" height="228" rx="12" fill="#eef3ff" stroke="#1a73e8" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="600" y="164" text-anchor="middle" fill="#1a73e8" font-family="Segoe UI, Roboto, sans-serif" font-size="14" font-weight="700">KÊNH TRUYỀN WEBSOCKET (/ws)</text>
+
+  <rect x="476" y="182" width="248" height="50" rx="8" fill="#ffffff" stroke="#bfdbfe"/>
+  <text x="600" y="203" text-anchor="middle" fill="#1e40af" font-family="Segoe UI, Roboto, sans-serif" font-size="12.5" font-weight="700">PC → Điện thoại (Loa)</text>
+  <text x="600" y="221" text-anchor="middle" fill="#475569" font-family="Segoe UI, Roboto, sans-serif" font-size="11.5">Float32 Stereo • 20 ms/gói • 3.07 Mbps</text>
+
+  <rect x="476" y="244" width="248" height="50" rx="8" fill="#ffffff" stroke="#bbf7d0"/>
+  <text x="600" y="265" text-anchor="middle" fill="#166534" font-family="Segoe UI, Roboto, sans-serif" font-size="12.5" font-weight="700">Điện thoại → PC (Micro)</text>
+  <text x="600" y="283" text-anchor="middle" fill="#475569" font-family="Segoe UI, Roboto, sans-serif" font-size="11.5">Float32 Mono • Liên tục • 1.54 Mbps</text>
+
+  <text x="600" y="318" text-anchor="middle" fill="#334155" font-family="Segoe UI, Roboto, sans-serif" font-size="11.5" font-weight="600">TCP_NODELAY • Heartbeat 30 s</text>
+  <text x="600" y="338" text-anchor="middle" fill="#5f6368" font-family="Segoe UI, Roboto, sans-serif" font-size="11.5">HTTPS :55580 (LAN/IP) • Tunnel :55582</text>
+
+  <!-- Remote Access Pill -->
+  <rect x="456" y="388" width="288" height="86" rx="10" fill="#f8f9fa" stroke="#dadce0"/>
+  <text x="600" y="412" text-anchor="middle" fill="#202124" font-family="Segoe UI, Roboto, sans-serif" font-size="13" font-weight="700">3 Chế độ kết nối linh hoạt</text>
+  <text x="600" y="432" text-anchor="middle" fill="#5f6368" font-family="Segoe UI, Roboto, sans-serif" font-size="12">1. Wi-Fi nội bộ (HTTPS tự ký ECDSA)</text>
+  <text x="600" y="450" text-anchor="middle" fill="#5f6368" font-family="Segoe UI, Roboto, sans-serif" font-size="12">2. Cloudflare Tunnel (Nhanh / Tên miền)</text>
+  <text x="600" y="468" text-anchor="middle" fill="#5f6368" font-family="Segoe UI, Roboto, sans-serif" font-size="12">3. IP công khai (Port-forward TCP 55580)</text>
+
+  <!-- Column 3: Phone Browser -->
+  <rect x="792" y="88" width="380" height="404" rx="12" fill="#f8f9fa" stroke="#dadce0" stroke-width="1.2"/>
+  <text x="812" y="116" fill="#188038" font-family="Segoe UI, Roboto, sans-serif" font-size="14" font-weight="700">TRÌNH DUYỆT ĐIỆN THOẠI (web/index.html)</text>
+
+  <!-- Phone Player Box -->
+  <rect x="810" y="134" width="344" height="114" rx="8" fill="#ffffff" stroke="#1a73e8" stroke-width="1.5"/>
+  <text x="826" y="158" fill="#202124" font-family="Segoe UI, Roboto, sans-serif" font-size="13.5" font-weight="700">AudioWorklet Player → Loa ngoài</text>
+  <text x="826" y="178" fill="#5f6368" font-family="Segoe UI, Roboto, sans-serif" font-size="12">• Stereo Ring Buffer (80 ms prebuffer, max 280 ms)</text>
+  <text x="826" y="196" fill="#5f6368" font-family="Segoe UI, Roboto, sans-serif" font-size="12">• Tự bù trôi xung nhịp ±0.2% + Crossfade 128 mẫu</text>
+  <text x="826" y="214" fill="#5f6368" font-family="Segoe UI, Roboto, sans-serif" font-size="12">• Fade-out mũ (0.95^n) khi hụt gói → 0 tiếng tách</text>
+  <text x="826" y="232" fill="#1a73e8" font-family="Segoe UI, Roboto, sans-serif" font-size="11.5" font-weight="600">• audioSession='playback' + latencyHint='playback'</text>
+
+  <!-- Phone Mic Capture Box -->
+  <rect x="810" y="266" width="344" height="106" rx="8" fill="#ffffff" stroke="#188038" stroke-width="1.5"/>
+  <text x="826" y="290" fill="#202124" font-family="Segoe UI, Roboto, sans-serif" font-size="13.5" font-weight="700">AudioWorklet Capture (Micro gốc)</text>
+  <text x="826" y="310" fill="#5f6368" font-family="Segoe UI, Roboto, sans-serif" font-size="12">• Tắt AEC / NS / AGC → âm thanh gốc 100%</text>
+  <text x="826" y="328" fill="#5f6368" font-family="Segoe UI, Roboto, sans-serif" font-size="12">• Không ép chế độ gọi thoại → không nhầm loa trong</text>
+  <text x="826" y="346" fill="#5f6368" font-family="Segoe UI, Roboto, sans-serif" font-size="12">• Gửi liên tục Float32 20 ms/gói (không cắt VAD)</text>
+  <text x="826" y="364" fill="#188038" font-family="Segoe UI, Roboto, sans-serif" font-size="11.5" font-weight="600">• Tự tắt track micro khi PC gửi {cmd:"mic", on:false}</text>
+
+  <!-- Mobile UX Box -->
+  <rect x="810" y="390" width="344" height="84" rx="8" fill="#ffffff" stroke="#dadce0" stroke-width="1.2"/>
+  <text x="826" y="414" fill="#202124" font-family="Segoe UI, Roboto, sans-serif" font-size="13.5" font-weight="700">Tối ưu trải nghiệm di động</text>
+  <text x="826" y="434" fill="#5f6368" font-family="Segoe UI, Roboto, sans-serif" font-size="12">• Không lớp phủ che màn hình (tắt màn hình vẫn phát)</text>
+  <text x="826" y="452" fill="#5f6368" font-family="Segoe UI, Roboto, sans-serif" font-size="12">• Tự kết nối lại khi đổi mạng / mở lại tab</text>
+  <text x="826" y="468" fill="#5f6368" font-family="Segoe UI, Roboto, sans-serif" font-size="12">• Chuẩn AI Pro Design: control 40 px, 0 lỗi sweep</text>
+
+  <!-- Connecting Arrows -->
+  <!-- Speaker Path (Blue): PC -> WS -> Phone -->
+  <line x1="390" y1="184" x2="454" y2="206" stroke="#1a73e8" stroke-width="2.5" marker-end="url(#arrBlue)"/>
+  <line x1="744" y1="206" x2="808" y2="188" stroke="#1a73e8" stroke-width="2.5" marker-end="url(#arrBlue)"/>
+
+  <!-- Mic Path (Green): Phone -> WS -> PC -->
+  <line x1="810" y1="316" x2="746" y2="270" stroke="#188038" stroke-width="2.5" marker-end="url(#arrGreen)"/>
+  <line x1="456" y1="270" x2="392" y2="300" stroke="#188038" stroke-width="2.5" marker-end="url(#arrGreen)"/>
+
+  <!-- Control link -->
+  <line x1="600" y1="362" x2="600" y2="386" stroke="#5f6368" stroke-width="1.6" stroke-dasharray="3 3" marker-end="url(#arrGray)"/>
+</svg>
