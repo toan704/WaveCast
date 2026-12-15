@@ -47,6 +47,17 @@ def com_init():
             pass
 
 
+def set_timer_resolution(enable):
+    """Đặt độ phân giải bộ định thời Windows về 1 ms để time.sleep() trong WASAPI không ngủ quá 15.6 ms."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            fn = ctypes.windll.winmm.timeBeginPeriod if enable else ctypes.windll.winmm.timeEndPeriod
+            fn(1)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def resource_path(*parts):
     base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(base, *parts)
@@ -133,46 +144,112 @@ class CaptureWatcher:
 
 # ---------------------------------------------------------------- micro (đích)
 class MicSink:
-    """Nhận PCM int16 mono và phát vào micro ảo (CABLE Input). Thiếu VB-Cable thì bỏ dữ liệu,
-    không đóng kết nối (REGRESSIONS R-002)."""
+    """Nhận PCM (float32 nguyên bản hoặc int16) và phát mượt vào micro ảo (CABLE Input).
 
-    def __init__(self, bridge, rate):
+    Dùng bộ đệm vòng chống giật (jitter buffer), hiệu chỉnh trôi xung nhịp mềm và fade-in/fade-out
+    để loại bỏ hoàn toàn tiếng rẹc rẹc. Thiếu VB-Cable thì bỏ dữ liệu, không đóng kết nối (R-002).
+    """
+
+    def __init__(self, bridge, rate, fmt="f32"):
         self.bridge = bridge
         self.rate = rate
+        self.fmt = fmt
+        self.sample_bytes = 4 if fmt == "f32" else 2
         self.cond = threading.Condition()
-        self.chunks = collections.deque()
-        self.queued = 0
+        self.cap = max(rate * 2, 16384)
+        self.ring = np.zeros(self.cap, dtype=np.float32)
+        self.w = 0
+        self.r = 0.0
+        self.avail = 0.0
+        self.xfade_from = 0.0
+        self.xfade_left = 0
+        self.xfade_total = 128
         self.pending = b""
         self.closed = threading.Event()
         self.missing_device = False
-        self.max_backlog = int(rate * 0.20)
-        self.target_backlog = int(rate * 0.05)
+        self.start_fill = int(rate * 0.06)
+        self.target_fill = int(rate * 0.07)
+        self.lo_fill = int(rate * 0.035)
+        self.hi_fill = int(rate * 0.13)
+        self.max_fill = int(rate * 0.24)
         threading.Thread(target=self._run, daemon=True).start()
 
     def feed(self, data):
         if self.closed.is_set() or self.missing_device:
             return
         self.pending += data
-        usable = len(self.pending) & ~1
+        usable = len(self.pending) - (len(self.pending) % self.sample_bytes)
         if not usable:
             return
-        samples = np.frombuffer(self.pending[:usable], dtype="<i2").astype(np.float32)
+        raw = self.pending[:usable]
         self.pending = self.pending[usable:]
-        samples *= float(self.bridge.settings["gain"]) / 32768.0
-        if len(samples):
-            self.bridge.mic_level = max(float(np.max(np.abs(samples))), self.bridge.mic_level * 0.85)
+        if self.fmt == "f32":
+            samples = np.frombuffer(raw, dtype="<f4").copy()
+        else:
+            samples = np.frombuffer(raw, dtype="<i2").astype(np.float32) * (1.0 / 32768.0)
+        gain = float(self.bridge.settings["gain"])
+        if abs(gain - 1.0) > 1e-4:
+            samples *= gain
+        np.clip(samples, -1.0, 1.0, out=samples)
+        n = len(samples)
+        if not n:
+            return
+        self.bridge.mic_level = max(float(np.max(np.abs(samples))), self.bridge.mic_level * 0.85)
         with self.cond:
-            self.chunks.append(samples)
-            self.queued += len(samples)
-            if self.queued > self.max_backlog:
-                while self.queued > self.target_backlog and len(self.chunks) > 1:
-                    self.queued -= len(self.chunks.popleft())
+            if n >= self.cap:
+                samples = samples[-self.cap:]
+                n = len(samples)
+            first = min(n, self.cap - self.w)
+            self.ring[self.w:self.w + first] = samples[:first]
+            if first < n:
+                self.ring[:n - first] = samples[first:]
+            self.w = (self.w + n) % self.cap
+            self.avail += n
+            if self.avail > self.cap - 256:
+                drop = self.avail - self.target_fill
+                self.r = (self.r + drop) % self.cap
+                self.avail -= drop
+                self.xfade_left = 0
+            elif self.avail > self.max_fill:
+                drop = int(self.avail - self.target_fill)
+                self.xfade_from = self.r
+                self.xfade_left = self.xfade_total
+                self.r = (self.r + drop) % self.cap
+                self.avail -= drop
             self.cond.notify()
 
     def close(self):
         self.closed.set()
         with self.cond:
             self.cond.notify()
+
+    def _pull(self, frame, step):
+        """Đọc `frame` mẫu từ bộ đệm vòng (sao chép nguyên bản khi step==1, nội suy mềm khi lệch xung nhịp)."""
+        if step == 1.0 and self.r == int(self.r):
+            ri = int(self.r)
+            first = min(frame, self.cap - ri)
+            if first == frame:
+                out = self.ring[ri:ri + frame].copy()
+            else:
+                out = np.concatenate((self.ring[ri:], self.ring[:frame - first]))
+            self.r = float((ri + frame) % self.cap)
+        else:
+            idx = (self.r + np.arange(frame, dtype=np.float64) * step) % self.cap
+            i0 = idx.astype(np.int32)
+            i1 = (i0 + 1) % self.cap
+            frac = (idx - i0).astype(np.float32)
+            out = self.ring[i0] + (self.ring[i1] - self.ring[i0]) * frac
+            self.r = (self.r + frame * step) % self.cap
+        self.avail -= frame * step
+        if self.xfade_left > 0:
+            k = min(frame, self.xfade_left)
+            oi = (int(self.xfade_from) + np.arange(k, dtype=np.int32)) % self.cap
+            start = self.xfade_total - self.xfade_left
+            alpha = (np.arange(start, start + k, dtype=np.float32) + 0.5) / self.xfade_total
+            out[:k] = self.ring[oi] * (1.0 - alpha) + out[:k] * alpha
+            self.xfade_from = (self.xfade_from + k) % self.cap
+            self.xfade_left -= k
+        return out
 
     def _run(self):
         com_init()
@@ -181,19 +258,55 @@ class MicSink:
             self.missing_device = True
             self.bridge.set_status("mic", "error", "Thiếu VB-Cable")
             return
+        frame = max(128, self.rate // 100)           # 10 ms mỗi nhịp phát
+        wasapi_buf = max(frame * 8, int(self.rate * 0.12))  # bộ đệm WASAPI 120 ms tránh hụt mẫu
+        started = False
+        fade_in = 0
+        last_sample = 0.0
         try:
-            with out.player(samplerate=self.rate, channels=out.channels) as player:
+            with out.player(samplerate=self.rate, channels=out.channels, blocksize=wasapi_buf) as player:
                 while not self.closed.is_set():
+                    block = None
                     with self.cond:
-                        if not self.chunks:
-                            self.cond.wait(0.1)
-                        if not self.chunks:
-                            continue
-                        block = np.concatenate(list(self.chunks))
-                        self.chunks.clear()
-                        self.queued = 0
-                    np.clip(block, -1.0, 1.0, out=block)
-                    player.play(block)
+                        if not started:
+                            if self.avail < self.start_fill:
+                                self.cond.wait(0.05)
+                                continue
+                            started = True
+                            fade_in = 128
+                        step = 1.0
+                        if self.avail > self.hi_fill:
+                            step = 1.002
+                        elif self.avail < self.lo_fill:
+                            step = 0.998
+                        if self.avail >= frame * step + 1.0:
+                            block = self._pull(frame, step)
+                            if fade_in > 0:
+                                k = min(frame, fade_in)
+                                start = 128 - fade_in
+                                ramp = (np.arange(start, start + k, dtype=np.float32) + 0.5) / 128.0
+                                block[:k] *= ramp
+                                fade_in -= k
+                            last_sample = float(block[-1])
+                        else:
+                            # Hụt gói hoặc dừng micro: hạ biên độ mượt về 0 thay vì cắt ngang gây tiếng tách
+                            started = False
+                            self.xfade_left = 0
+                            rem = int(self.avail)
+                            parts = []
+                            if rem > 0:
+                                tail = self._pull(rem, 1.0)
+                                parts.append(tail)
+                                last_sample = float(tail[-1])
+                            self.avail = 0.0
+                            fade_len = min(128, frame)
+                            fade = np.linspace(last_sample, 0.0, fade_len, dtype=np.float32)
+                            parts.append(fade)
+                            parts.append(np.zeros(frame, dtype=np.float32))
+                            block = np.concatenate(parts)
+                            last_sample = 0.0
+                    if block is not None:
+                        player.play(block)
         except Exception as e:  # noqa: BLE001
             self.missing_device = True
             self.bridge.log(f"Lỗi phát vào micro ảo: {e}")
@@ -311,6 +424,7 @@ class Bridge:
 
     # ------------------------------------------------------------- khởi động
     def start(self):
+        set_timer_resolution(True)
         self._loop_ready = threading.Event()
         threading.Thread(target=self._run_loop, daemon=True).start()
         threading.Thread(target=self._watch_capture, daemon=True).start()
@@ -326,6 +440,7 @@ class Bridge:
     def shutdown(self):
         self.stop_event.set()
         self.tunnel.stop()
+        set_timer_resolution(False)
 
     def _watch_capture(self):
         com_init()
@@ -463,6 +578,14 @@ class Bridge:
     # ------------------------------------------------- một điện thoại = một WS
     async def _phone_ws(self, request):
         from aiohttp import web
+        transport = request.transport
+        if transport is not None:
+            sock = transport.get_extra_info("socket")
+            if sock is not None:
+                try:
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                except OSError:
+                    pass
         ws = web.WebSocketResponse(heartbeat=30, max_msg_size=1 << 20)
         await ws.prepare(request)
         peer = request.remote or "?"
@@ -475,11 +598,13 @@ class Bridge:
         rate = int(hello.get("rate", 48000))
         if not 8000 <= rate <= 96000:
             return ws
+        fmt = "f32" if hello.get("fmt") == "f32" else "i16"
+        spk_ch = 2 if hello.get("spk_ch") == 2 else 1
         pid = id(ws)
         device = str(hello.get("device", ""))[:40] or "Điện thoại"
         self.phones[pid] = {"ip": peer, "device": device, "mic": want_mic, "speaker": want_spk}
         self.log(f"{device} ({peer}) đã kết nối")
-        session = PhoneSession(self, ws, rate, want_mic, want_spk, device)
+        session = PhoneSession(self, ws, rate, want_mic, want_spk, device, fmt=fmt, spk_ch=spk_ch)
         try:
             await session.run()
         finally:
@@ -494,14 +619,15 @@ class Bridge:
 
 
 class PhoneSession:
-    """Điều phối một điện thoại: bật/tắt micro theo nhu cầu, gửi loa chỉ khi có tiếng."""
+    """Điều phối một điện thoại: bật/tắt micro theo nhu cầu, gửi loa nguyên bản stereo không chặn WASAPI."""
 
-    SILENCE = 0.002        # dưới mức này coi là im lặng
-    SPEAKER_HANG = 1.0     # giữ gửi thêm 1 giây sau khi hết tiếng
+    SILENCE = 0.0001       # -80 dBFS: giữ trọn cả đoạn nhạc nhỏ / đuôi âm thanh
+    SPEAKER_HANG = 2.0     # giữ gửi thêm 2 giây sau khi hết tiếng
 
-    def __init__(self, bridge, ws, rate, want_mic, want_spk, device):
+    def __init__(self, bridge, ws, rate, want_mic, want_spk, device, fmt="f32", spk_ch=2):
         self.bridge, self.ws, self.rate = bridge, ws, rate
         self.want_mic, self.want_spk, self.device = want_mic, want_spk, device
+        self.fmt, self.spk_ch = fmt, spk_ch
         self.sink = None
         self.mic_on = None
         self.done = threading.Event()
@@ -523,14 +649,17 @@ class PhoneSession:
         else:
             self.bridge.set_status("mic", "idle", "Tắt")
         if self.want_spk:
-            threading.Thread(target=self._speaker_pump, args=(asyncio.get_event_loop(),), daemon=True).start()
+            loop = asyncio.get_event_loop()
+            spk_q = asyncio.Queue(maxsize=12)
+            tasks.append(asyncio.ensure_future(self._speaker_sender(spk_q)))
+            threading.Thread(target=self._speaker_pump, args=(loop, spk_q), daemon=True).start()
         else:
             self.bridge.set_status("speaker", "idle", "Tắt")
         try:
             async for msg in self.ws:
                 if msg.type == web.WSMsgType.BINARY and self.want_mic:
                     if self.sink is None or self.sink.closed.is_set():
-                        self.sink = MicSink(self.bridge, self.rate)
+                        self.sink = MicSink(self.bridge, self.rate, fmt=self.fmt)
                     self.sink.feed(msg.data)
                 elif msg.type in (web.WSMsgType.CLOSE, web.WSMsgType.ERROR):
                     break
@@ -563,9 +692,49 @@ class PhoneSession:
                 self.bridge.set_status("mic", "wait", "Đang nghỉ")
             await asyncio.sleep(1.0)
 
-    def _speaker_pump(self, loop):
+    @staticmethod
+    def _enqueue_speaker(spk_q, pcm):
+        if spk_q.full():
+            try:
+                spk_q.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+        try:
+            spk_q.put_nowait(pcm)
+        except asyncio.QueueFull:
+            pass
+
+    async def _speaker_sender(self, spk_q):
+        try:
+            while not self.done.is_set() and not self.ws.closed:
+                pcm = await spk_q.get()
+                if self.done.is_set() or self.ws.closed:
+                    break
+                await self.ws.send_bytes(pcm)
+        except (asyncio.CancelledError, ConnectionResetError, RuntimeError):
+            pass
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _encode_speaker(self, data):
+        if self.spk_ch == 2:
+            if data.ndim == 1:
+                arr = np.column_stack((data, data))
+            elif data.shape[1] == 1:
+                arr = np.repeat(data, 2, axis=1)
+            else:
+                arr = data[:, :2]
+        else:
+            arr = data.mean(axis=1) if data.ndim == 2 else data
+        arr = np.clip(arr, -1.0, 1.0)
+        if self.fmt == "f32":
+            return np.ascontiguousarray(arr, dtype="<f4").tobytes()
+        return np.ascontiguousarray(arr * 32767.0, dtype="<i2").tobytes()
+
+    def _speaker_pump(self, loop, spk_q):
         com_init()
-        block = self.rate // 50  # 20 ms
+        block = self.rate // 50                      # 20 ms mỗi gói gửi
+        wasapi_buf = max(block * 6, int(self.rate * 0.12))  # bộ đệm WASAPI 120 ms chống đứt quãng
         try:
             spk = find_speaker(self.bridge.settings["loopback"])
             if spk is None:
@@ -573,23 +742,30 @@ class PhoneSession:
                 return
             src = sc.get_microphone(id=str(spk.id), include_loopback=True)
             last_sound = 0.0
-            sending = None
-            with src.recorder(samplerate=self.rate, channels=src.channels, blocksize=block) as rec:
+            sending = False
+            with src.recorder(samplerate=self.rate, channels=src.channels, blocksize=wasapi_buf) as rec:
                 while not self.done.is_set() and not self.ws.closed:
                     data = rec.record(numframes=block)
-                    mono = data.mean(axis=1) if data.ndim == 2 else data
                     now = time.monotonic()
-                    if float(np.max(np.abs(mono))) > self.SILENCE:
+                    if float(np.max(np.abs(data))) > self.SILENCE:
                         last_sound = now
-                    active = now - last_sound < self.SPEAKER_HANG
+                    active = (now - last_sound) < self.SPEAKER_HANG
                     if active != sending:
+                        was_sending = sending
                         sending = active
                         text = "Đang phát" if active else "Chờ âm thanh"
                         self.bridge.set_status("speaker", "ok" if active else "wait", text)
+                        if was_sending and not active:
+                            # Gửi 1 gói fade-out mượt về 0 trước khi tạm nghỉ để điện thoại không kêu tách
+                            ramp = np.linspace(1.0, 0.0, len(data), dtype=np.float32)
+                            tail = data * (ramp[:, None] if data.ndim == 2 else ramp)
+                            pcm = self._encode_speaker(tail)
+                            loop.call_soon_threadsafe(self._enqueue_speaker, spk_q, pcm)
+                            continue
                     if not active:
                         continue  # im lặng: không gửi gì, điện thoại được nghỉ
-                    pcm = (np.clip(mono, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
-                    asyncio.run_coroutine_threadsafe(self.ws.send_bytes(pcm), loop).result(timeout=5)
+                    pcm = self._encode_speaker(data)
+                    loop.call_soon_threadsafe(self._enqueue_speaker, spk_q, pcm)
         except Exception:  # noqa: BLE001
             pass
 
