@@ -1,0 +1,648 @@
+"""
+Phone Audio Bridge - lõi chạy trên máy tính (chỉ dùng web).
+
+  * HTTPS 55580 (mọi địa chỉ): trang cho điện thoại + WebSocket /ws.
+  * HTTP 55581 (chỉ 127.0.0.1): bảng điều khiển /console + API /api/*.
+
+Tiết kiệm pin cho điện thoại (DECISIONS D-012):
+  * Một kết nối WebSocket duy nhất mỗi điện thoại, cả hai chiều.
+  * Micro theo nhu cầu: máy tính chỉ bảo điện thoại bật micro khi có ứng dụng
+    đang thu từ "CABLE Output" (Meet, Zalo, Teams...). Không ai dùng -> điện thoại tắt micro.
+  * Loa theo nhu cầu: chỉ gửi âm thanh khi máy tính đang phát tiếng; im lặng thì không gửi gói nào.
+  * Điện thoại tự bỏ gói micro khi im lặng (VAD), nên sóng Wi-Fi được nghỉ.
+"""
+
+import asyncio
+import collections
+import datetime
+import ipaddress
+import json
+import os
+import socket
+import ssl
+import sys
+import threading
+import time
+import warnings
+
+import numpy as np
+import soundcard as sc
+
+import remote
+
+PHONE_PORT = 55580
+CONSOLE_PORT = 55581
+VERSION = "2.0"
+
+warnings.filterwarnings("ignore", message=".*discontinuity.*")
+
+
+# --------------------------------------------------------------------- tiện ích
+def com_init():
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.ole32.CoInitializeEx(None, 0)  # MTA
+        except Exception:
+            pass
+
+
+def resource_path(*parts):
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, *parts)
+
+
+def data_dir():
+    base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    path = os.path.join(base, "PhoneAudioBridge")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def local_ips():
+    ips = []
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ips.append(s.getsockname()[0])
+        s.close()
+    except OSError:
+        pass
+    try:
+        for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
+            if not ip.startswith(("127.", "169.254.")) and ip not in ips:
+                ips.append(ip)
+    except OSError:
+        pass
+    return ips
+
+
+def speaker_names():
+    try:
+        return [s.name for s in sc.all_speakers()]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def find_speaker(name):
+    if not name or name == "default":
+        return sc.default_speaker()
+    for spk in sc.all_speakers():
+        if name.lower() in spk.name.lower():
+            return spk
+    return None
+
+
+def has_vbcable():
+    return any("cable input" in n.lower() for n in speaker_names())
+
+
+class CaptureWatcher:
+    """Cho biết có ứng dụng nào đang thu âm từ micro ảo (CABLE Output) hay không.
+
+    Trả về True/False, hoặc None khi không đo được (khi đó coi như luôn cần micro).
+    """
+
+    def __init__(self, match="cable output"):
+        self.match = match
+        self.ok = sys.platform == "win32"
+
+    def in_use(self):
+        if not self.ok:
+            return None
+        try:
+            from pycaw.api.audiopolicy import IAudioSessionControl2
+            from pycaw.constants import DEVICE_STATE, EDataFlow
+            from pycaw.pycaw import AudioUtilities
+            devices = AudioUtilities.GetAllDevices(EDataFlow.eCapture.value, DEVICE_STATE.ACTIVE.value)
+            for dev in devices:
+                if self.match not in (dev.FriendlyName or "").lower():
+                    continue
+                enum = dev.AudioSessionManager.GetSessionEnumerator()
+                for i in range(enum.GetCount()):
+                    sess = enum.GetSession(i)
+                    if sess is None:
+                        continue
+                    if sess.QueryInterface(IAudioSessionControl2).GetState() == 1:  # AudioSessionStateActive
+                        return True
+                return False
+            return None
+        except Exception:  # noqa: BLE001
+            return None
+
+
+# ---------------------------------------------------------------- micro (đích)
+class MicSink:
+    """Nhận PCM int16 mono và phát vào micro ảo (CABLE Input). Thiếu VB-Cable thì bỏ dữ liệu,
+    không đóng kết nối (REGRESSIONS R-002)."""
+
+    def __init__(self, bridge, rate):
+        self.bridge = bridge
+        self.rate = rate
+        self.cond = threading.Condition()
+        self.chunks = collections.deque()
+        self.queued = 0
+        self.pending = b""
+        self.closed = threading.Event()
+        self.missing_device = False
+        self.max_backlog = int(rate * 0.20)
+        self.target_backlog = int(rate * 0.05)
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def feed(self, data):
+        if self.closed.is_set() or self.missing_device:
+            return
+        self.pending += data
+        usable = len(self.pending) & ~1
+        if not usable:
+            return
+        samples = np.frombuffer(self.pending[:usable], dtype="<i2").astype(np.float32)
+        self.pending = self.pending[usable:]
+        samples *= float(self.bridge.settings["gain"]) / 32768.0
+        if len(samples):
+            self.bridge.mic_level = max(float(np.max(np.abs(samples))), self.bridge.mic_level * 0.85)
+        with self.cond:
+            self.chunks.append(samples)
+            self.queued += len(samples)
+            if self.queued > self.max_backlog:
+                while self.queued > self.target_backlog and len(self.chunks) > 1:
+                    self.queued -= len(self.chunks.popleft())
+            self.cond.notify()
+
+    def close(self):
+        self.closed.set()
+        with self.cond:
+            self.cond.notify()
+
+    def _run(self):
+        com_init()
+        out = find_speaker(self.bridge.settings["mic_out"])
+        if out is None:
+            self.missing_device = True
+            self.bridge.set_status("mic", "error", "Thiếu VB-Cable")
+            return
+        try:
+            with out.player(samplerate=self.rate, channels=out.channels) as player:
+                while not self.closed.is_set():
+                    with self.cond:
+                        if not self.chunks:
+                            self.cond.wait(0.1)
+                        if not self.chunks:
+                            continue
+                        block = np.concatenate(list(self.chunks))
+                        self.chunks.clear()
+                        self.queued = 0
+                    np.clip(block, -1.0, 1.0, out=block)
+                    player.play(block)
+        except Exception as e:  # noqa: BLE001
+            self.missing_device = True
+            self.bridge.log(f"Lỗi phát vào micro ảo: {e}")
+
+
+# ------------------------------------------------------------------- lõi chính
+class Bridge:
+    def __init__(self):
+        self.settings = {"mic_out": "CABLE Input", "loopback": "default", "gain": 1.0,
+                         "mic_on_demand": True,
+                         "cf_mode": "off", "cf_token": "", "cf_domain": ""}
+        self._load_settings()
+        self.status = {"mic": ("idle", "Chưa kết nối"),
+                       "speaker": ("idle", "Chưa kết nối")}
+        self.mic_level = 0.0
+        self.logs = collections.deque(maxlen=200)
+        self.phones = {}            # id -> mô tả điện thoại đang kết nối
+        self.phone_url = None
+        self.hostname = socket.gethostname()
+        self.watcher = CaptureWatcher()
+        self.capture_in_use = None
+        self.stop_event = threading.Event()
+        self.on_show = None
+        self.tunnel = remote.CloudflareTunnel(self.log)
+        self.public = remote.PublicIP()
+        self._lock = threading.Lock()
+
+    # ------------------------------------------------------------ trạng thái
+    def log(self, msg):
+        self.logs.append({"t": time.strftime("%H:%M:%S"), "msg": msg})
+
+    def set_status(self, which, state, text):
+        self.status[which] = (state, text)
+
+    def links(self):
+        out = []
+        if self.phone_url:
+            out.append({"id": "lan", "label": "Wi-Fi", "url": f"{self.phone_url}/"})
+        t = self.tunnel.status()
+        if t["state"] == "ok" and t["url"]:
+            out.append({"id": "cloudflare", "label": "Cloudflare", "url": f"{t['url']}/"})
+        if self.public.ip:
+            out.append({"id": "public", "label": "IP công khai",
+                        "url": f"https://{self.public.ip}:{PHONE_PORT}/"})
+        return out
+
+    def state(self):
+        speakers = speaker_names()
+        safe = {k: v for k, v in self.settings.items() if k != "cf_token"}
+        safe["cf_has_token"] = bool(self.settings.get("cf_token"))
+        return {
+            "links": self.links(),
+            "tunnel": self.tunnel.status(),
+            "public_ip": self.public.ip,
+            "autostart": remote.autostart_enabled(),
+            "version": VERSION,
+            "hostname": self.hostname,
+            "phone_url": self.phone_url,
+            "ips": local_ips(),
+            "vbcable": any("cable input" in n.lower() for n in speakers),
+            "speakers": speakers,
+            "settings": safe,
+            "mic": {"state": self.status["mic"][0], "text": self.status["mic"][1],
+                    "level": round(self.mic_level, 3)},
+            "speaker": {"state": self.status["speaker"][0], "text": self.status["speaker"][1]},
+            "capture_in_use": self.capture_in_use,
+            "phones": list(self.phones.values()),
+            "logs": list(self.logs)[-80:],
+        }
+
+    def update_settings(self, patch):
+        if "autostart" in patch:
+            try:
+                remote.set_autostart(bool(patch["autostart"]))
+            except OSError as e:
+                self.log(f"Không đổi được khởi động cùng Windows: {e}")
+        tunnel_changed = any(k in patch for k in ("cf_mode", "cf_token", "cf_domain"))
+        if "cf_token" in patch and not str(patch["cf_token"]).strip():
+            patch = {k: v for k, v in patch.items() if k != "cf_token"}  # để trống = giữ token cũ
+        allowed = {"mic_out": str, "loopback": str, "gain": float, "mic_on_demand": bool,
+                   "cf_mode": str, "cf_token": str, "cf_domain": str}
+        for k, typ in allowed.items():
+            if k in patch:
+                try:
+                    self.settings[k] = typ(patch[k])
+                except (TypeError, ValueError):
+                    pass
+        self.settings["gain"] = min(3.0, max(0.5, self.settings["gain"]))
+        if self.settings["cf_mode"] not in ("off", "quick", "token"):
+            self.settings["cf_mode"] = "off"
+        self._save_settings()
+        if tunnel_changed:
+            self.apply_tunnel()
+        self.log("Đã lưu cài đặt")
+
+    def _settings_path(self):
+        return os.path.join(data_dir(), "settings.json")
+
+    def _load_settings(self):
+        try:
+            with open(self._settings_path(), encoding="utf-8") as f:
+                saved = json.load(f)
+            for k in self.settings:
+                if k in saved:
+                    self.settings[k] = saved[k]
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _save_settings(self):
+        try:
+            with open(self._settings_path(), "w", encoding="utf-8") as f:
+                json.dump(self.settings, f, ensure_ascii=False, indent=2)
+        except OSError:
+            pass
+
+    # ------------------------------------------------------------- khởi động
+    def start(self):
+        self._loop_ready = threading.Event()
+        threading.Thread(target=self._run_loop, daemon=True).start()
+        threading.Thread(target=self._watch_capture, daemon=True).start()
+        self._loop_ready.wait(15)
+        self.apply_tunnel()
+
+    def apply_tunnel(self):
+        st = self.settings
+        threading.Thread(target=self.tunnel.apply,
+                         args=(st["cf_mode"], st.get("cf_token", ""), st.get("cf_domain", "")),
+                         daemon=True).start()
+
+    def shutdown(self):
+        self.stop_event.set()
+        self.tunnel.stop()
+
+    def _watch_capture(self):
+        com_init()
+        while not self.stop_event.is_set():
+            self.capture_in_use = self.watcher.in_use()
+            time.sleep(1.0)
+
+    def mic_needed(self):
+        if not self.settings.get("mic_on_demand", True):
+            return True
+        return self.capture_in_use is not False  # không đo được -> coi như cần
+
+    # ------------------------------------------------------------ máy chủ web
+    def _run_loop(self):
+        from aiohttp import web
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        self.loop = loop
+        bridge = self
+
+        def static_route(files):
+            async def handler(request):
+                name = request.match_info.get("name", "")
+                entry = files.get(name)
+                if entry is None:
+                    raise web.HTTPNotFound()
+                parts, ctype = entry
+                with open(resource_path(*parts), "rb") as f:
+                    body = f.read()
+                cache = "no-store" if ctype.startswith("text/") else "max-age=86400"
+                return web.Response(body=body, content_type=ctype,
+                                    charset="utf-8" if ctype.startswith("text/") else None,
+                                    headers={"Cache-Control": cache})
+            return handler
+
+        shared = {
+            "tokens.css": (("web", "tokens.css"), "text/css"),
+            "states.css": (("web", "states.css"), "text/css"),
+            "kit.css": (("web", "kit.css"), "text/css"),
+            "fonts.css": (("web", "fonts.css"), "text/css"),
+            "kit.js": (("web", "kit.js"), "text/javascript"),
+            "icon.png": (("assets", "icon.png"), "image/png"),
+        }
+        for fname in os.listdir(resource_path("web", "fonts")):
+            if fname.endswith(".woff2"):
+                shared[f"fonts/{fname}"] = (("web", "fonts", fname), "font/woff2")
+
+        # --- trang cho điện thoại (HTTPS, mọi địa chỉ)
+        phone_files = dict(shared, **{"": (("web", "index.html"), "text/html")})
+        phone_app = web.Application()
+        phone_app.router.add_get("/ws", self._phone_ws)
+        phone_app.router.add_get("/", static_route(phone_files))
+        phone_app.router.add_get("/{name:.+}", static_route(phone_files))
+
+        # --- bảng điều khiển (HTTP, chỉ 127.0.0.1)
+        console_files = dict(shared, **{"": (("web", "console.html"), "text/html"),
+                                        "console": (("web", "console.html"), "text/html")})
+
+        async def api_state(_request):
+            return web.json_response(bridge.state())
+
+        async def api_settings(request):
+            try:
+                patch = await request.json()
+            except Exception:  # noqa: BLE001
+                raise web.HTTPBadRequest()
+            bridge.update_settings(patch if isinstance(patch, dict) else {})
+            return web.json_response(bridge.state())
+
+        async def api_quit(_request):
+            loop.call_later(0.3, lambda: os._exit(0))
+            return web.json_response({"ok": True})
+
+        @web.middleware
+        async def local_only(request, handler):
+            if request.remote not in ("127.0.0.1", "::1"):
+                raise web.HTTPForbidden()
+            return await handler(request)
+
+        console_app = web.Application(middlewares=[local_only])
+        console_app.router.add_get("/api/state", api_state)
+        console_app.router.add_post("/api/settings", api_settings)
+        console_app.router.add_post("/api/quit", api_quit)
+
+        async def api_show(_request):
+            if bridge.on_show:
+                threading.Thread(target=bridge.on_show, daemon=True).start()
+            return web.json_response({"ok": True})
+
+        console_app.router.add_post("/api/show", api_show)
+
+        async def api_qr(request):
+            import io
+            import qrcode
+            url = request.query.get("u") or ""
+            qr = qrcode.QRCode(border=2, box_size=8)
+            qr.add_data(url)
+            qr.make(fit=True)
+            buf = io.BytesIO()
+            qr.make_image(fill_color="#202124", back_color="white").save(buf, format="PNG")
+            return web.Response(body=buf.getvalue(), content_type="image/png",
+                                headers={"Cache-Control": "no-store"})
+
+        console_app.router.add_get("/api/qr.png", api_qr)
+        console_app.router.add_get("/", static_route(console_files))
+        console_app.router.add_get("/{name:.+}", static_route(console_files))
+
+        async def boot():
+            for _ in range(30):  # chờ tối đa 3 giây để đưa IP công khai vào chứng chỉ
+                if bridge.public.ip:
+                    break
+                await asyncio.sleep(0.1)
+            extra = [bridge.public.ip] if bridge.public.ip else []
+            r1 = web.AppRunner(phone_app, access_log=None)
+            await r1.setup()
+            await web.TCPSite(r1, "0.0.0.0", PHONE_PORT, ssl_context=make_ssl_context(extra)).start()
+            await web.TCPSite(r1, "127.0.0.1", remote.TUNNEL_ORIGIN_PORT).start()  # cho cloudflared
+            r2 = web.AppRunner(console_app, access_log=None)
+            await r2.setup()
+            await web.TCPSite(r2, "127.0.0.1", CONSOLE_PORT).start()
+
+        try:
+            loop.run_until_complete(boot())
+        except OSError as e:
+            self.log(f"Không mở được cổng: {e}")
+            self.start_error = str(e)
+            self._loop_ready.set()
+            return
+        ips = local_ips()
+        self.phone_url = f"https://{ips[0]}:{PHONE_PORT}" if ips else None
+        self.log("Đã sẵn sàng" + (f", link cho điện thoại: {self.phone_url}" if self.phone_url else ""))
+        self._loop_ready.set()
+        loop.run_forever()
+
+    # ------------------------------------------------- một điện thoại = một WS
+    async def _phone_ws(self, request):
+        from aiohttp import web
+        ws = web.WebSocketResponse(heartbeat=30, max_msg_size=1 << 20)
+        await ws.prepare(request)
+        peer = request.remote or "?"
+        try:
+            hello = json.loads((await ws.receive(timeout=15)).data)
+        except Exception:  # noqa: BLE001
+            return ws
+        want_mic = bool(hello.get("mic"))
+        want_spk = bool(hello.get("speaker"))
+        rate = int(hello.get("rate", 48000))
+        if not 8000 <= rate <= 96000:
+            return ws
+        pid = id(ws)
+        device = str(hello.get("device", ""))[:40] or "Điện thoại"
+        self.phones[pid] = {"ip": peer, "device": device, "mic": want_mic, "speaker": want_spk}
+        self.log(f"{device} ({peer}) đã kết nối")
+        session = PhoneSession(self, ws, rate, want_mic, want_spk, device)
+        try:
+            await session.run()
+        finally:
+            self.phones.pop(pid, None)
+            session.close()
+            self.log(f"{device} ({peer}) đã ngắt")
+            if not self.phones:
+                self.set_status("mic", "idle", "Chưa kết nối")
+                self.set_status("speaker", "idle", "Chưa kết nối")
+                self.mic_level = 0.0
+        return ws
+
+
+class PhoneSession:
+    """Điều phối một điện thoại: bật/tắt micro theo nhu cầu, gửi loa chỉ khi có tiếng."""
+
+    SILENCE = 0.002        # dưới mức này coi là im lặng
+    SPEAKER_HANG = 1.0     # giữ gửi thêm 1 giây sau khi hết tiếng
+
+    def __init__(self, bridge, ws, rate, want_mic, want_spk, device):
+        self.bridge, self.ws, self.rate = bridge, ws, rate
+        self.want_mic, self.want_spk, self.device = want_mic, want_spk, device
+        self.sink = None
+        self.mic_on = None
+        self.done = threading.Event()
+
+    def close(self):
+        self.done.set()
+        if self.sink:
+            self.sink.close()
+
+    async def send_cmd(self, **cmd):
+        if not self.ws.closed:
+            await self.ws.send_str(json.dumps(cmd))
+
+    async def run(self):
+        from aiohttp import web
+        tasks = []
+        if self.want_mic:
+            tasks.append(asyncio.ensure_future(self._mic_control()))
+        else:
+            self.bridge.set_status("mic", "idle", "Tắt")
+        if self.want_spk:
+            threading.Thread(target=self._speaker_pump, args=(asyncio.get_event_loop(),), daemon=True).start()
+        else:
+            self.bridge.set_status("speaker", "idle", "Tắt")
+        try:
+            async for msg in self.ws:
+                if msg.type == web.WSMsgType.BINARY and self.want_mic:
+                    if self.sink is None or self.sink.closed.is_set():
+                        self.sink = MicSink(self.bridge, self.rate)
+                    self.sink.feed(msg.data)
+                elif msg.type in (web.WSMsgType.CLOSE, web.WSMsgType.ERROR):
+                    break
+        finally:
+            for t in tasks:
+                t.cancel()
+
+    async def _mic_control(self):
+        """Mỗi giây xem máy tính có cần micro không; chỉ gửi lệnh khi trạng thái đổi.
+        Tắt micro sau 8 giây không ai dùng để tránh bật tắt liên tục."""
+        idle_since = None
+        while not self.done.is_set() and not self.ws.closed:
+            needed = self.bridge.mic_needed()
+            now = time.monotonic()
+            if needed:
+                idle_since = None
+                if self.mic_on is not True:
+                    self.mic_on = True
+                    await self.send_cmd(cmd="mic", on=True)
+            else:
+                idle_since = idle_since or now
+                if self.mic_on is not False and (self.mic_on is None or now - idle_since >= 8):
+                    self.mic_on = False
+                    await self.send_cmd(cmd="mic", on=False)
+            if self.sink and self.sink.missing_device:
+                pass  # trạng thái lỗi đã ghi trong MicSink
+            elif self.mic_on:
+                self.bridge.set_status("mic", "ok", "Đang dùng")
+            else:
+                self.bridge.set_status("mic", "wait", "Đang nghỉ")
+            await asyncio.sleep(1.0)
+
+    def _speaker_pump(self, loop):
+        com_init()
+        block = self.rate // 50  # 20 ms
+        try:
+            spk = find_speaker(self.bridge.settings["loopback"])
+            if spk is None:
+                self.bridge.set_status("speaker", "error", "Không tìm thấy loa")
+                return
+            src = sc.get_microphone(id=str(spk.id), include_loopback=True)
+            last_sound = 0.0
+            sending = None
+            with src.recorder(samplerate=self.rate, channels=src.channels, blocksize=block) as rec:
+                while not self.done.is_set() and not self.ws.closed:
+                    data = rec.record(numframes=block)
+                    mono = data.mean(axis=1) if data.ndim == 2 else data
+                    now = time.monotonic()
+                    if float(np.max(np.abs(mono))) > self.SILENCE:
+                        last_sound = now
+                    active = now - last_sound < self.SPEAKER_HANG
+                    if active != sending:
+                        sending = active
+                        text = "Đang phát" if active else "Chờ âm thanh"
+                        self.bridge.set_status("speaker", "ok" if active else "wait", text)
+                    if not active:
+                        continue  # im lặng: không gửi gì, điện thoại được nghỉ
+                    pcm = (np.clip(mono, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+                    asyncio.run_coroutine_threadsafe(self.ws.send_bytes(pcm), loop).result(timeout=5)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+# ------------------------------------------------------------- chứng chỉ HTTPS
+def make_ssl_context(extra_ips=()):
+    cert_path = os.path.join(data_dir(), "cert.pem")
+    key_path = os.path.join(data_dir(), "key.pem")
+    ips = local_ips() + [ip for ip in extra_ips if ip]
+    need_new = not (os.path.exists(cert_path) and os.path.exists(key_path))
+    if not need_new:
+        try:
+            from cryptography import x509
+            with open(cert_path, "rb") as f:
+                cert = x509.load_pem_x509_certificate(f.read())
+            san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+            have = {str(ip) for ip in san.get_values_for_type(x509.IPAddress)}
+            if not set(ips) <= have:
+                need_new = True
+        except Exception:  # noqa: BLE001
+            need_new = True
+    if need_new:
+        _create_cert(cert_path, key_path, ips)
+    ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    ctx.load_cert_chain(cert_path, key_path)
+    return ctx
+
+
+def _create_cert(cert_path, key_path, ips):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Phone Audio Bridge")])
+    alt = [x509.DNSName("localhost"), x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
+    for ip in ips:
+        try:
+            alt.append(x509.IPAddress(ipaddress.ip_address(ip)))
+        except ValueError:
+            pass
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder()
+            .subject_name(name).issuer_name(name)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(days=1))
+            .not_valid_after(now + datetime.timedelta(days=397))
+            .add_extension(x509.SubjectAlternativeName(alt), critical=False)
+            .sign(key, hashes.SHA256()))
+    with open(key_path, "wb") as f:
+        f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                  serialization.NoEncryption()))
+    with open(cert_path, "wb") as f:
+        f.write(cert.public_bytes(serialization.Encoding.PEM))

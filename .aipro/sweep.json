@@ -1,0 +1,111 @@
+{
+ "base_url": "http://127.0.0.1:55581/",
+ "ignore_https_errors": true,
+ "boot_wait": 1500,
+ "viewports": {
+  "pc": [
+   1280,
+   800
+  ],
+  "mobile": [
+   390,
+   844
+  ]
+ },
+ "setup": [],
+ "pages": [
+  {
+   "name": "console-tong-quan",
+   "steps": [
+    {
+     "click": ".tab[data-panel=pOverview]"
+    },
+    {
+     "wait": 400
+    }
+   ]
+  },
+  {
+   "name": "console-internet",
+   "steps": [
+    {
+     "click": ".tab[data-panel=pInternet]"
+    },
+    {
+     "wait": 300
+    },
+    {
+     "click": "#cfChoice .ctl[data-value=token]"
+    },
+    {
+     "wait": 300
+    }
+   ]
+  },
+  {
+   "name": "console-cai-dat",
+   "steps": [
+    {
+     "click": ".tab[data-panel=pSettings]"
+    },
+    {
+     "wait": 400
+    }
+   ]
+  },
+  {
+   "name": "console-nhat-ky",
+   "steps": [
+    {
+     "click": ".tab[data-panel=pLog]"
+    },
+    {
+     "wait": 400
+    }
+   ]
+  }
+ ],
+ "popovers": [
+  {
+   "name": "dd-micro-ao",
+   "before": [
+    {
+     "click": ".tab[data-panel=pSettings]"
+    },
+    {
+     "wait": 300
+    }
+   ],
+   "trigger": "#ddMic .dd-btn",
+   "selector": "#ddMic .dd-menu.open",
+   "ref": "#gainChoice .ctl"
+  },
+  {
+   "name": "dd-loa",
+   "before": [
+    {
+     "click": ".tab[data-panel=pSettings]"
+    },
+    {
+     "wait": 300
+    }
+   ],
+   "trigger": "#ddSpk .dd-btn",
+   "selector": "#ddSpk .dd-menu.open",
+   "ref": "#gainChoice .ctl"
+  }
+ ],
+ "modals": [],
+ "timing": [
+  {
+   "name": "chuyen tab",
+   "before": [
+    {
+     "click": ".tab[data-panel=pOverview]"
+    }
+   ],
+   "click": ".tab[data-panel=pSettings]",
+   "budget_ms": 120
+  }
+ ]
+}

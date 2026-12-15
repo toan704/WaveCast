@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="fonts.css">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="states.css">
+<link rel="stylesheet" href="kit.css">
+<title>Phone Audio Bridge</title>
+</head>
+<body>
+<header class="appbar">
+  <img src="icon.png" alt="">
+  <div class="appbar-title"><b>Phone Audio</b> Bridge</div>
+  <div class="appbar-spacer"></div>
+  <span class="st small" id="runText">Đang kết nối</span>
+  <button class="ctl ctl-text" id="quitBtn" aria-label="Tắt chương trình">
+    <svg viewBox="0 0 24 24" fill="currentColor"><path d="M13 3h-2v10h2V3zm4.83 2.17-1.42 1.42A6.92 6.92 0 0 1 19 12a7 7 0 1 1-11.42-5.42L6.17 5.17A8.93 8.93 0 0 0 3 12a9 9 0 0 0 18 0 8.93 8.93 0 0 0-3.17-6.83z"/></svg>
+    Thoát
+  </button>
+</header>
+
+<main class="console">
+  <div class="notice" id="vbNotice" hidden>
+    <p>Chưa cài micro ảo VB-Cable. Cài xong hãy khởi động lại máy.</p>
+    <a class="ctl ctl-primary" href="https://vb-audio.com/Cable/" target="_blank" rel="noopener">
+      <svg viewBox="0 0 24 24" fill="currentColor"><path d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z"/></svg>
+      Tải VB-Cable
+    </a>
+  </div>
+
+  <div class="tabs" id="tabs" role="tablist">
+    <button class="tab" data-panel="pOverview" role="tab">Tổng quan</button>
+    <button class="tab" data-panel="pInternet" role="tab">Internet</button>
+    <button class="tab" data-panel="pSettings" role="tab">Cài đặt</button>
+    <button class="tab" data-panel="pLog" role="tab">Nhật ký</button>
+  </div>
+
+  <!-- Tổng quan -->
+  <section class="panel" id="pOverview">
+    <div class="grid-2">
+      <div class="card">
+        <h2 class="card-h">Kết nối</h2>
+        <div class="chip-row gap-bottom" id="linkChoice"></div>
+        <div class="qr">
+          <img id="qrImg" alt="Mã QR mở trang cho điện thoại">
+          <div>
+            <div class="muted small">Quét mã hoặc mở link</div>
+            <div class="qr-url" id="phoneUrl">Đang chuẩn bị</div>
+            <div class="row">
+              <button class="ctl" id="copyBtn">
+                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 1H4a2 2 0 0 0-2 2v14h2V3h12V1zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11v14z"/></svg>
+                Sao chép
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-h">Trạng thái</h2>
+        <dl class="kv">
+          <dt>Điện thoại</dt><dd class="st" id="phonesText">Chưa kết nối</dd>
+          <dt>Micro</dt><dd class="st" id="micText">Chưa kết nối</dd>
+          <dt>Loa</dt><dd class="st" id="spkText">Chưa kết nối</dd>
+          <dt>Ứng dụng dùng micro</dt><dd class="st" id="captureText">Đang kiểm tra</dd>
+          <dt>Micro ảo</dt><dd class="st" id="vbText">Đang kiểm tra</dd>
+        </dl>
+      </div>
+    </div>
+
+  </section>
+
+  <!-- Internet -->
+  <section class="panel" id="pInternet" hidden>
+    <div class="card">
+      <h2 class="card-h">Cloudflare</h2>
+      <div class="field">
+        <div class="chip-row" id="cfChoice">
+          <button class="ctl" data-value="off">Tắt</button>
+          <button class="ctl" data-value="quick">Link nhanh</button>
+          <button class="ctl" data-value="token">Tên miền riêng</button>
+        </div>
+      </div>
+      <div class="field" id="cfTokenFields" hidden>
+        <div class="form-grid">
+          <label class="field-label" for="cfDomain">Tên miền</label>
+          <input class="inp" id="cfDomain" placeholder="mic.tenmien.com" autocomplete="off" spellcheck="false">
+          <label class="field-label" for="cfToken">Token tunnel</label>
+          <input class="inp" id="cfToken" type="password" placeholder="Để trống nếu không đổi" autocomplete="off">
+          <span></span>
+          <div class="row"><button class="ctl ctl-primary" id="cfSave">Lưu</button><span class="muted small">Dịch vụ: http://localhost:55582</span></div>
+        </div>
+      </div>
+      <dl class="kv">
+        <dt>Trạng thái</dt><dd class="st" id="cfText">Tắt</dd>
+        <dt>Địa chỉ</dt><dd id="cfUrl">Chưa có</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h2 class="card-h">IP công khai</h2>
+      <dl class="kv">
+        <dt>Địa chỉ</dt><dd id="pubUrl">Đang lấy</dd>
+        <dt>Cổng cần mở trên router</dt><dd>55580 (TCP)</dd>
+      </dl>
+    </div>
+  </section>
+
+  <!-- Cài đặt -->
+  <section class="panel" id="pSettings" hidden>
+    <div class="card">
+      <div class="field">
+        <div class="field-label">Khởi động cùng Windows</div>
+        <div class="chip-row" id="autoChoice">
+          <button class="ctl" data-value="true">Bật</button>
+          <button class="ctl" data-value="false">Tắt</button>
+        </div>
+      </div>
+      <div class="field">
+        <div class="field-label">Micro ảo</div>
+        <div class="dd" id="ddMic"><button class="ctl dd-btn"></button><div class="dd-menu" role="listbox"></div></div>
+      </div>
+      <div class="field">
+        <div class="field-label">Nguồn âm thanh cho loa</div>
+        <div class="dd" id="ddSpk"><button class="ctl dd-btn"></button><div class="dd-menu" role="listbox"></div></div>
+      </div>
+      <div class="field">
+        <div class="field-label">Độ lớn micro</div>
+        <div class="chip-row" id="gainChoice">
+          <button class="ctl" data-value="0.5">0,5x</button>
+          <button class="ctl" data-value="1">1x</button>
+          <button class="ctl" data-value="1.5">1,5x</button>
+          <button class="ctl" data-value="2">2x</button>
+          <button class="ctl" data-value="3">3x</button>
+        </div>
+      </div>
+      <div class="field">
+        <div class="field-label">Tiết kiệm pin</div>
+        <div class="chip-row" id="demandChoice">
+          <button class="ctl" data-value="true">Bật</button>
+          <button class="ctl" data-value="false">Tắt</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Nhật ký -->
+  <section class="panel" id="pLog" hidden>
+    <div class="table-wrap">
+      <table class="tbl">
+        <thead><tr><th>Giờ</th><th>Sự kiện</th></tr></thead>
+        <tbody id="logBody"></tbody>
+      </table>
+      <div class="empty" id="logEmpty">Trống</div>
+    </div>
+  </section>
+</main>
+
+<script src="kit.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const DEFAULT_LB = 'default';
+let cfTouched = false;
+let state = Kit.cache.get('state');
+let offline = false;
+
+function setSt(id, cls, text) { const el = $(id); el.className = 'st' + (cls ? ' ' + cls : ''); el.textContent = text; }
+
+async function save(patch) {
+  if ('cf_mode' in patch) cfTouched = false;
+  try {
+    const r = await fetch('api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
+    state = await r.json(); render(); Kit.toast('Đã lưu cài đặt');
+  } catch (e) { Kit.toast('Chưa lưu được'); }
+}
+
+const ddMic = Kit.dropdown($('ddMic'), (v) => save({ mic_out: v }));
+const ddSpk = Kit.dropdown($('ddSpk'), (v) => save({ loopback: v }));
+const gain = Kit.choice($('gainChoice'), (v) => save({ gain: parseFloat(v) }));
+const demand = Kit.choice($('demandChoice'), (v) => save({ mic_on_demand: v === 'true' }));
+const tabs = Kit.tabs($('tabs'), (id) => Kit.cache.set('tab', id));
+const auto = Kit.choice($('autoChoice'), (v) => save({ autostart: v === 'true' }));
+const cf = Kit.choice($('cfChoice'), (v) => {
+  $('cfTokenFields').hidden = v !== 'token';
+  cfTouched = v === 'token';
+  if (v !== 'token') save({ cf_mode: v });
+});
+$('cfSave').addEventListener('click', () => save({ cf_mode: 'token', cf_domain: $('cfDomain').value, cf_token: $('cfToken').value }).then(() => { $('cfToken').value = ''; }));
+let linkId = Kit.cache.get('link') || 'lan';
+let linkChoice = null, linkSig = '';
+
+let lastUrl = null, lastLogSig = '';
+function render() {
+  if (!state) return;
+  setSt('runText', offline ? 'error' : 'ok', offline ? 'Đã tắt' : 'Đang chạy');
+  $('vbNotice').hidden = !!state.vbcable;
+
+  const links = state.links || [];
+  const lsig = links.map((l) => l.id).join(',');
+  if (lsig !== linkSig) {
+    linkSig = lsig;
+    $('linkChoice').innerHTML = links.map((l) => '<button class="ctl" data-value="' + l.id + '">' + l.label + '</button>').join('');
+    linkChoice = Kit.choice($('linkChoice'), (v) => { linkId = v; Kit.cache.set('link', v); render(); });
+    $('linkChoice').hidden = links.length < 2;
+  }
+  const link = links.find((l) => l.id === linkId) || links[0];
+  if (linkChoice && link) linkChoice.set(link.id);
+  const url = link ? link.url : null;
+  if (url && url !== lastUrl) { lastUrl = url; $('phoneUrl').textContent = url; $('qrImg').src = 'api/qr.png?u=' + encodeURIComponent(url); }
+  else if (!url) { $('phoneUrl').textContent = 'Chưa có Wi-Fi'; }
+
+  const t = state.tunnel || {};
+  if (!cfTouched) { cf.set(t.mode || 'off'); $('cfTokenFields').hidden = (t.mode || 'off') !== 'token'; }
+  setSt('cfText', t.state === 'ok' ? 'ok' : t.state === 'error' ? 'error' : t.state === 'starting' ? 'wait' : '', t.installed === false ? 'Chưa cài cloudflared' : t.text);
+  $('cfUrl').textContent = t.url || 'Chưa có';
+  if (document.activeElement !== $('cfDomain') && !$('cfDomain').value) $('cfDomain').value = (state.settings.cf_domain || '').replace(/^https?:\/\//, '');
+  $('pubUrl').textContent = state.public_ip ? 'https://' + state.public_ip + ':55580' : 'Đang lấy';
+  auto.set(String(state.autostart));
+
+  const phones = state.phones || [];
+  setSt('phonesText', phones.length ? 'ok' : '', phones.length ? phones.map((p) => p.device + ' (' + p.ip + ')').join(', ') : 'Chưa kết nối');
+  setSt('micText', state.mic.state === 'idle' ? '' : state.mic.state, state.mic.state === 'ok' && state.mic.level > 0.05 ? 'Đang thu tiếng' : state.mic.text);
+  setSt('spkText', state.speaker.state === 'idle' ? '' : state.speaker.state, state.speaker.text);
+  setSt('captureText', state.capture_in_use ? 'ok' : '', state.capture_in_use === true ? 'Đang dùng'
+        : state.capture_in_use === false ? 'Không' : 'Không xác định');
+  setSt('vbText', state.vbcable ? 'ok' : 'error', state.vbcable ? 'Đã cài' : 'Chưa cài');
+
+  const sp = state.speakers || [];
+  ddMic.setItems(sp.map((n) => ({ value: n, label: n })));
+  const micMatch = sp.find((n) => n.toLowerCase().includes((state.settings.mic_out || '').toLowerCase()));
+  ddMic.set(micMatch || state.settings.mic_out);
+  ddSpk.setItems([{ value: DEFAULT_LB, label: 'Loa mặc định của Windows' }].concat(sp.map((n) => ({ value: n, label: n }))));
+  ddSpk.set(state.settings.loopback);
+  gain.set(String(state.settings.gain).replace(/\.0$/, ''));
+  demand.set(String(state.settings.mic_on_demand));
+
+  const logs = state.logs || [];
+  const sig = logs.length + (logs.length ? logs[logs.length - 1].t + logs[logs.length - 1].msg : '');
+  if (sig !== lastLogSig) {
+    lastLogSig = sig;
+    $('logBody').innerHTML = '';
+    logs.slice().reverse().forEach((l) => {
+      const tr = document.createElement('tr');
+      const a = document.createElement('td'); a.textContent = l.t;
+      const b = document.createElement('td'); b.textContent = l.msg;
+      tr.append(a, b); $('logBody').appendChild(tr);
+    });
+    $('logEmpty').hidden = logs.length > 0;
+  }
+}
+
+async function poll() {
+  try {
+    const r = await fetch('api/state', { cache: 'no-store' });
+    state = await r.json(); offline = false; Kit.cache.set('state', state);
+  } catch (e) { offline = true; }
+  render();
+  setTimeout(poll, 1000);
+}
+
+$('copyBtn').addEventListener('click', async () => {
+  if (!state || !state.phone_url) return;
+  try { await navigator.clipboard.writeText(state.phone_url); Kit.toast('Đã sao chép link'); }
+  catch (e) { Kit.toast('Không sao chép được'); }
+});
+$('quitBtn').addEventListener('click', async () => {
+  try { await fetch('api/quit', { method: 'POST' }); } catch (e) {}
+  offline = true; render(); Kit.toast('Đã tắt chương trình');
+});
+
+tabs.select(Kit.cache.get('tab') || 'pOverview');
+render();   // vẽ ngay từ dữ liệu đã lưu (D1), rồi tải mới ở nền
+poll();
+</script>
+</body>
+</html>

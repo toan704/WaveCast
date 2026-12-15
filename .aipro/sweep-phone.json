@@ -1,0 +1,42 @@
+{
+ "base_url": "https://127.0.0.1:55580/",
+ "ignore_https_errors": true,
+ "boot_wait": 1500,
+ "viewports": {
+  "pc": [
+   1280,
+   800
+  ],
+  "mobile": [
+   390,
+   844
+  ]
+ },
+ "setup": [],
+ "pages": [
+  {
+   "name": "dien-thoai",
+   "steps": []
+  },
+  {
+   "name": "dien-thoai-tat-loa",
+   "steps": [
+    {
+     "click": "#spkOn"
+    },
+    {
+     "wait": 200
+    }
+   ]
+  }
+ ],
+ "popovers": [],
+ "modals": [],
+ "timing": [
+  {
+   "name": "chon chip",
+   "click": "#micOn",
+   "budget_ms": 120
+  }
+ ]
+}

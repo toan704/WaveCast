@@ -1,0 +1,121 @@
+/* KIT Phone Audio Bridge (phong cach Google). Chi dung token; trang thai bam lay tu states.css. */
+html, body { margin: 0; background: var(--bg-app); color: var(--text); }
+body { font: 400 var(--fs-body)/1.5 var(--font); -webkit-font-smoothing: antialiased; -webkit-user-select: none; user-select: none; }
+h1, h2, h3, p { margin: 0; }
+.muted { color: var(--text-2); }
+.small { font-size: var(--fs-small); }
+
+/* Thanh tren cung (app bar) */
+.appbar { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 12px;
+          height: var(--h-bar); padding: 0 16px; padding-top: env(safe-area-inset-top);
+          background: var(--surface); border-bottom: 1px solid var(--border); }
+.appbar img { width: 32px; height: 32px; border-radius: var(--r-ctrl); }
+.appbar-title { font-size: 18px; font-weight: 400; color: var(--text); letter-spacing: .1px; white-space: nowrap; }
+.appbar-title b { font-weight: var(--fw-medium); }
+.appbar-spacer { flex: 1; }
+
+/* Khung trang */
+.page { max-width: 440px; margin: 0 auto; padding: 16px 16px calc(env(safe-area-inset-bottom) + 24px); }
+.console { max-width: 1120px; margin: 0 auto; padding: 24px; }
+.page-h { font-size: var(--fs-h1); font-weight: 400; margin-bottom: 4px; }
+.page-sub { color: var(--text-2); margin-bottom: 20px; }
+
+/* The */
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-card);
+        padding: var(--pad-card); margin-bottom: var(--gap); }
+.card-h { font-size: var(--fs-title); font-weight: var(--fw-medium); margin-bottom: 16px; }
+.card-sub { color: var(--text-2); font-size: var(--fs-small); margin-bottom: 16px; }
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--gap); align-items: start; }
+.grid-2 > .card { margin-bottom: 0; }
+.gap-top { margin-top: var(--gap); }
+@media (max-width: 900px) { .grid-2 { grid-template-columns: 1fr; } }
+
+/* Thong bao trong trang */
+.notice { display: flex; align-items: center; gap: 16px; background: var(--warn-bg); color: var(--warn-text);
+          border-radius: var(--r-card); padding: 12px 16px; margin-bottom: var(--gap); }
+.notice[hidden] { display: none; }
+.notice p { flex: 1; }
+
+/* Control: icon + 1-2 chu */
+.ctl { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 0 16px;
+       cursor: pointer; white-space: nowrap; letter-spacing: .25px; }
+.ctl svg { width: 18px; height: 18px; flex: none; }
+.ctl.wide { width: 100%; margin-bottom: var(--gap); }
+.row { display: flex; align-items: center; gap: var(--gap-sm); flex-wrap: wrap; }
+.chips { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: var(--gap-sm); }
+.chip-row { display: flex; gap: var(--gap-sm); flex-wrap: wrap; }
+
+/* Danh sach thong tin (label - gia tri) */
+.kv { margin: 0; display: grid; grid-template-columns: 160px 1fr; row-gap: 12px; column-gap: 16px; align-items: baseline; }
+.kv dt { color: var(--text-2); }
+.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 720px) { .kv { grid-template-columns: 96px 1fr; } }
+
+/* Trang thai: chu co mau, khong cham (A2) */
+.st { transition: color var(--t-base) var(--ease-apple); }
+.st.ok { color: var(--st-ok); }
+.st.wait { color: var(--st-wait); }
+.st.error { color: var(--st-err); }
+
+/* Form */
+.field { margin-bottom: 20px; }
+.field:last-child { margin-bottom: 0; }
+.field-label { font-weight: var(--fw-medium); margin-bottom: 2px; }
+.field-hint { color: var(--text-2); font-size: var(--fs-small); margin-bottom: 8px; }
+
+/* Nhom tab co chi bao truot dung chung (C4) */
+.tabs { position: relative; display: flex; border-bottom: 1px solid var(--border); margin-bottom: 24px; }
+.tab { position: relative; height: 48px; padding: 0 20px; border: 0; background: transparent; color: var(--text-2);
+       font: inherit; font-weight: var(--fw-medium); cursor: pointer; }
+.tab-ind { position: absolute; bottom: -1px; left: 0; height: 3px; width: 0; border-radius: 3px 3px 0 0;
+           background: var(--brand); transition: transform var(--t-base) var(--ease-apple), width var(--t-base) var(--ease-apple); }
+.panel[hidden] { display: none; }
+
+/* Dropdown (hop dong B10): chi hien khi .open, dong khi bam ra ngoai va Esc */
+.dd { position: relative; }
+.dd-btn { width: 100%; justify-content: space-between; color: var(--text); font-weight: 400; }
+.dd-btn span { overflow: hidden; text-overflow: ellipsis; }
+.dd-menu { position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 4px); max-height: 280px; overflow-y: auto;
+           background: var(--surface); border-radius: var(--r-ctrl); box-shadow: var(--shadow-1); padding: 6px 0;
+           opacity: 0; transform: translateY(-4px); transition: opacity var(--t-fast) var(--ease-apple), transform var(--t-fast) var(--ease-apple); }
+.dd-menu:not(.open) { display: none; }
+.dd-menu.open { display: block; opacity: 1; transform: none; }
+.dd-item { display: flex; align-items: center; min-height: var(--h-ctrl); padding: 0 16px; cursor: pointer; color: var(--text); }
+
+/* Ma QR */
+.qr { display: flex; gap: 20px; align-items: flex-start; }
+.qr img { width: 168px; height: 168px; border: 1px solid var(--border); border-radius: var(--r-card); flex: none; background: #fff; }
+.qr-url { font-size: var(--fs-title); color: var(--brand); font-weight: var(--fw-medium); margin: 4px 0 12px; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+.steps { margin: 16px 0 0; padding-left: 20px; color: var(--text-2); }
+.steps li + li { margin-top: 4px; }
+@media (max-width: 560px) { .qr { flex-direction: column; } }
+
+/* Bang (nhat ky): lap day chieu cao, cuon ben trong, an thanh cuon */
+.table-wrap { max-height: 60vh; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--r-card); background: var(--surface); }
+table.tbl { width: 100%; border-collapse: collapse; }
+.tbl th, .tbl td { text-align: left; padding: 10px 16px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.tbl th { position: sticky; top: 0; background: var(--surface); color: var(--text-2); font-weight: var(--fw-medium); font-size: var(--fs-small); }
+.tbl td:first-child { width: 96px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.tbl tr:last-child td { border-bottom: 0; }
+.empty { padding: 32px 16px; text-align: center; color: var(--text-2); }
+
+/* Toast: mot dong ngan */
+.toast { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 24px); z-index: 50;
+         transform: translate(-50%, 12px); opacity: 0; pointer-events: none;
+         background: #323232; color: #fff; border-radius: var(--r-ctrl); padding: 12px 16px; box-shadow: var(--shadow-1);
+         white-space: nowrap; transition: opacity var(--t-base) var(--ease-apple), transform var(--t-base) var(--ease-apple); }
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+.dd-menu, .table-wrap { scrollbar-width: none; }
+.dd-menu::-webkit-scrollbar, .table-wrap::-webkit-scrollbar { display: none; }
+
+/* O nhap (input) cung chieu cao control */
+.inp { height: var(--h-ctrl); min-height: var(--h-ctrl); box-sizing: border-box; width: 100%; padding: 0 12px;
+       border: 1px solid var(--border); border-radius: var(--r-ctrl); background: var(--surface); color: var(--text);
+       font: inherit; transition: border-color var(--t-fast) var(--ease-apple); -webkit-user-select: text; user-select: text; }
+.inp::placeholder { color: var(--muted); }
+.form-grid { display: grid; grid-template-columns: 140px minmax(0, 420px); gap: 12px 16px; align-items: center; }
+@media (max-width: 720px) { .form-grid { grid-template-columns: 1fr; gap: 6px; } }
+.gap-bottom { margin-bottom: 16px; }
+.chip-row[hidden] { display: none; }
+.field[hidden] { display: none; }

@@ -1,0 +1,19 @@
+.buildtools/
+dist/
+build_log.txt
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Certs / runtime data
+*.pem
+*.key
+settings.json
+
+# OS
+Thumbs.db
+.DS_Store

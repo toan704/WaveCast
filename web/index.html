@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Audio Bridge">
+<meta name="theme-color" content="#ffffff">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="fonts.css">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="states.css">
+<link rel="stylesheet" href="kit.css">
+<title>Phone Audio Bridge</title>
+</head>
+<body>
+<header class="appbar">
+  <img src="icon.png" alt="">
+  <div class="appbar-title"><b>Phone Audio</b> Bridge</div>
+</header>
+
+<main class="page">
+  <div class="notice" id="notice" hidden><p id="noticeText"></p></div>
+
+  <section class="card">
+    <div class="chips">
+      <button class="ctl selected" id="micOn" aria-pressed="true">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg>
+        Micro
+      </button>
+      <button class="ctl selected" id="spkOn" aria-pressed="true">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.47 4.47 0 0 0 2.5-4zM14 3.23v2.06a7 7 0 0 1 0 13.42v2.06A9 9 0 0 0 14 3.23z"/></svg>
+        Loa
+      </button>
+    </div>
+  </section>
+
+  <button class="ctl ctl-primary wide" id="main">
+    <svg id="mainIcon" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+    <span id="mainText">Bắt đầu</span>
+  </button>
+
+  <section class="card">
+    <dl class="kv">
+      <dt>Kết nối</dt><dd class="st" id="connText">Chưa bắt đầu</dd>
+      <dt>Micro</dt><dd class="st" id="micText">Sẵn sàng</dd>
+      <dt>Loa</dt><dd class="st" id="spkText">Sẵn sàng</dd>
+    </dl>
+  </section>
+</main>
+
+<script src="kit.js"></script>
+<script>
+const WORKLET = `
+class Capture extends AudioWorkletProcessor {
+  constructor(o) { super(); this.size = o.processorOptions.size; this.buf = new Int16Array(this.size); this.n = 0; this.peak = 0; }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (ch) {
+      for (let i = 0; i < ch.length; i++) {
+        let s = ch[i]; if (s > 1) s = 1; else if (s < -1) s = -1;
+        const a = s < 0 ? -s : s; if (a > this.peak) this.peak = a;
+        this.buf[this.n++] = s * 32767;
+        if (this.n === this.size) {
+          this.port.postMessage({ pcm: this.buf.buffer, peak: this.peak }, [this.buf.buffer]);
+          this.buf = new Int16Array(this.size); this.n = 0; this.peak = 0;
+        }
+      }
+    }
+    return true;
+  }
+}
+class Player extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.cap = sampleRate * 2; this.ring = new Float32Array(this.cap);
+    this.r = 0; this.w = 0; this.count = 0; this.started = false;
+    this.target = Math.floor(sampleRate * 0.08); this.maxFill = Math.floor(sampleRate * 0.25);
+    this.port.onmessage = (e) => {
+      const d = e.data;
+      for (let i = 0; i < d.length; i++) { this.ring[this.w] = d[i]; this.w = (this.w + 1) % this.cap; }
+      this.count = Math.min(this.cap, this.count + d.length);
+      if (this.count > this.maxFill) { const drop = this.count - this.target; this.r = (this.r + drop) % this.cap; this.count -= drop; }
+    };
+  }
+  process(inputs, outputs) {
+    const out = outputs[0], left = out[0];
+    if (!this.started) {
+      if (this.count < this.target / 2) { for (const c of out) c.fill(0); return true; }
+      this.started = true;
+    }
+    for (let i = 0; i < left.length; i++) {
+      if (this.count > 0) { left[i] = this.ring[this.r]; this.r = (this.r + 1) % this.cap; this.count--; }
+      else { left[i] = 0; this.started = false; }
+    }
+    for (let c = 1; c < out.length; c++) out[c].set(left);
+    return true;
+  }
+}
+registerProcessor('capture', Capture);
+registerProcessor('player', Player);
+`;
+
+const $ = (id) => document.getElementById(id);
+const wsURL = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws';
+const ICON_PLAY = '<path d="M8 5v14l11-7z"/>';
+const ICON_STOP = '<path d="M6 6h12v12H6z"/>';
+const VAD_THRESHOLD = 0.015;   // dưới mức này coi là im lặng, không gửi gói
+const VAD_HANG_MS = 400;       // giữ gửi thêm sau khi hết tiếng
+const IDLE_SUSPEND_MS = 10000; // không dùng micro và không có tiếng loa -> tạm nghỉ bộ xử lý âm thanh
+
+let running = false, ctx = null, ws = null, micStream = null, micNodes = null, player = null;
+let wakeLock = null, wantMic = true, wantSpk = true, micActive = false;
+let lastVoice = 0, prevFrame = null, lastSpeakerData = 0, retryTimer = 0, level = 0;
+
+function setText(id, cls, text) { const el = $(id); el.className = 'st' + (cls ? ' ' + cls : ''); el.textContent = text; }
+function notice(msg) { $('notice').hidden = !msg; $('noticeText').textContent = msg || ''; }
+function isOn(id) { return $(id).classList.contains('selected'); }
+function deviceName() {
+  const ua = navigator.userAgent;
+  if (/iPhone/.test(ua)) return 'iPhone'; if (/iPad/.test(ua)) return 'iPad'; if (/Android/.test(ua)) return 'Android';
+  return 'Trình duyệt';
+}
+
+function ui() {
+  $('mainText').textContent = running ? 'Dừng' : 'Bắt đầu';
+  $('mainIcon').innerHTML = running ? ICON_STOP : ICON_PLAY;
+  $('micOn').disabled = running; $('spkOn').disabled = running;
+  if (!running) {
+    setText('connText', '', 'Chưa bắt đầu');
+    setText('micText', '', isOn('micOn') ? 'Sẵn sàng' : 'Tắt');
+    setText('spkText', '', isOn('spkOn') ? 'Sẵn sàng' : 'Tắt');
+  }
+}
+
+function toggleChip(id) {
+  if (running) return;
+  const b = $(id); b.classList.toggle('selected'); b.setAttribute('aria-pressed', b.classList.contains('selected')); ui();
+}
+
+/* ------------------------------------------------------------------ bắt đầu / dừng */
+async function start() {
+  wantMic = isOn('micOn'); wantSpk = isOn('spkOn');
+  if (!wantMic && !wantSpk) { Kit.toast('Hãy chọn Micro hoặc Loa'); return; }
+  running = true; ui(); notice('');
+  try {
+    if (navigator.audioSession) { try { navigator.audioSession.type = 'playback'; } catch (e) {} }
+    ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
+    await ctx.resume();
+    await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' })));
+    if (wantSpk) {
+      player = new AudioWorkletNode(ctx, 'player', { numberOfInputs: 0, outputChannelCount: [2] });
+      player.connect(ctx.destination);
+    }
+    await keepAwake();
+    if (wantMic) {
+      // Xin quyền ngay trong lúc chạm (iOS yêu cầu), rồi tắt micro cho tới khi máy tính cần.
+      if (!(await openMic())) { stop(); return; }
+      closeMic();
+    }
+    setText('micText', '', wantMic ? 'Chờ máy tính cần' : 'Tắt');
+    setText('spkText', '', wantSpk ? 'Chờ âm thanh' : 'Tắt');
+    connect();
+  } catch (e) {
+    Kit.toast('Trình duyệt chưa hỗ trợ');
+    stop();
+  }
+}
+
+function stop() {
+  running = false; clearTimeout(retryTimer);
+  const w = ws; ws = null; try { w && w.close(); } catch (e) {}
+  closeMic();
+  if (ctx) { ctx.close().catch(() => {}); ctx = null; }
+  player = null;
+  if (navigator.audioSession) { try { navigator.audioSession.type = 'playback'; navigator.audioSession.type = 'auto'; } catch (e) {} }
+  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+  ui();
+}
+
+/* ------------------------------------------------------------------ một kết nối duy nhất */
+function connect() {
+  if (!running) return;
+  setText('connText', 'wait', 'Đang kết nối');
+  const sock = new WebSocket(wsURL);
+  sock.binaryType = 'arraybuffer';
+  sock.onopen = () => {
+    sock.send(JSON.stringify({ mic: wantMic, speaker: wantSpk, rate: ctx.sampleRate, device: deviceName() }));
+    setText('connText', 'ok', 'Đã kết nối');
+  };
+  sock.onmessage = (e) => {
+    if (typeof e.data === 'string') { onCommand(JSON.parse(e.data)); return; }
+    if (!player) return;
+    lastSpeakerData = Date.now();
+    wake();
+    const i16 = new Int16Array(e.data), f = new Float32Array(i16.length);
+    for (let i = 0; i < i16.length; i++) f[i] = i16[i] / 32768;
+    player.port.postMessage(f, [f.buffer]);
+    setText('spkText', 'ok', 'Đang phát');
+  };
+  sock.onclose = () => {
+    if (!running || ws !== sock) return;
+    closeMic();
+    setText('connText', 'error', 'Đang kết nối lại');
+    retryTimer = setTimeout(connect, 3000);
+  };
+  ws = sock;
+}
+
+async function onCommand(c) {
+  if (c.cmd !== 'mic' || !wantMic) return;
+  if (c.on && !micActive) {
+    try { await ctx.resume(); } catch (e) {}
+    if (ctx.state !== 'running') notice('Chạm để bật micro');
+    if (await openMic()) setText('micText', 'ok', 'Đang dùng');
+  } else if (!c.on && micActive) {
+    closeMic();
+    setText('micText', '', 'Chờ máy tính cần');
+  }
+}
+
+/* ------------------------------------------------------------------ micro theo nhu cầu */
+async function openMic() {
+  if (micActive) return true;
+  if (navigator.audioSession) { try { navigator.audioSession.type = 'play-and-record'; } catch (e) {} }
+  try {
+    // Tắt echoCancellation (và các bộ xử lý gọi thoại khi bật Loa) để tránh trình duyệt di động
+    // chuyển sang chế độ gọi điện (MODE_IN_COMMUNICATION / VoiceProcessingIO) phát nhỏ ra loa trong.
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: !wantSpk,
+        autoGainControl: !wantSpk,
+        channelCount: 1
+      }
+    });
+  } catch (e) {
+    if (navigator.audioSession) { try { navigator.audioSession.type = wantSpk ? 'playback' : 'auto'; } catch (e2) {} }
+    setText('micText', 'error', 'Chưa cấp quyền micro');
+    if (!window.isSecureContext) notice('Hãy mở bằng link https trên máy tính');
+    return false;
+  }
+  if (ctx && ctx.state !== 'running') { try { await ctx.resume(); } catch (e) {} }
+  const src = ctx.createMediaStreamSource(micStream);
+  const node = new AudioWorkletNode(ctx, 'capture', { processorOptions: { size: Math.round(ctx.sampleRate / 50) }, outputChannelCount: [1] });
+  const silent = ctx.createGain(); silent.gain.value = 0;
+  src.connect(node).connect(silent).connect(ctx.destination);
+  node.port.onmessage = (e) => sendMic(e.data);
+  micNodes = { src, node, silent };
+  micActive = true;
+  return true;
+}
+
+function closeMic() {
+  micActive = false;
+  if (micNodes) { try { micNodes.src.disconnect(); micNodes.node.disconnect(); micNodes.silent.disconnect(); } catch (e) {} micNodes = null; }
+  if (micStream) { micStream.getTracks().forEach((t) => t.stop()); micStream = null; }  // tắt hẳn micro, đèn báo micro tắt
+  if (running && wantSpk && navigator.audioSession) { try { navigator.audioSession.type = 'playback'; } catch (e) {} }
+}
+
+/* Chỉ gửi khi có tiếng nói (VAD): im lặng thì sóng Wi-Fi được nghỉ */
+function sendMic(frame) {
+  const now = Date.now();
+  level = Math.max(frame.peak, level * 0.9);
+  if (frame.peak > VAD_THRESHOLD) {
+    if (now - lastVoice > VAD_HANG_MS && prevFrame) push(prevFrame);  // gửi kèm đoạn ngay trước để không mất âm đầu
+    lastVoice = now;
+  }
+  if (now - lastVoice <= VAD_HANG_MS) push(frame.pcm);
+  prevFrame = frame.pcm;
+}
+function push(buf) { if (ws && ws.readyState === 1 && ws.bufferedAmount < 64000) ws.send(buf); }
+
+/* ------------------------------------------------------------------ tiết kiệm pin */
+async function keepAwake() {
+  if (navigator.wakeLock && !wakeLock) { try { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } catch (e) {} }
+}
+
+// Không dùng micro và không có tiếng loa trong 10 giây: tạm nghỉ bộ xử lý âm thanh.
+setInterval(() => {
+  if (!running || !ctx) return;
+  const idle = !micActive && Date.now() - lastSpeakerData > IDLE_SUSPEND_MS;
+  if (idle && ctx.state === 'running') ctx.suspend().catch(() => {});
+  if (micActive) setText('micText', 'ok', level > 0.05 ? 'Đang thu tiếng' : 'Đang dùng');
+  if (wantSpk && Date.now() - lastSpeakerData > 1500 && $('spkText').textContent === 'Đang phát') setText('spkText', '', 'Chờ âm thanh');
+  level *= 0.8;
+}, 500);
+
+function wake() { if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {}); }
+
+['touchstart', 'mousedown', 'keydown'].forEach((ev) => document.addEventListener(ev, () => { if (running) { wake(); if (ctx && $('noticeText').textContent.startsWith('Chạm để bật micro')) notice(''); } }, { passive: true }));
+
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState === 'visible' && running) {
+    await keepAwake(); wake();
+    if (!ws || ws.readyState > 1) { clearTimeout(retryTimer); connect(); }
+  }
+});
+
+$('main').addEventListener('click', () => (running ? stop() : start()));
+$('micOn').addEventListener('click', () => toggleChip('micOn'));
+$('spkOn').addEventListener('click', () => toggleChip('spkOn'));
+
+if (!window.isSecureContext) notice('Hãy mở bằng link https trên máy tính');
+else if (!window.AudioWorkletNode) notice('Trình duyệt chưa hỗ trợ');
+ui();
+</script>
+</body>
+</html>

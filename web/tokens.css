@@ -1,0 +1,25 @@
+/* TOKEN DUY NHAT. Moi kich thuoc, mau, thoi gian trong du an doi chieu vao day. Doi o day = doi toan bo.
+   Phone Audio Bridge: phong cach Google (Google Cloud / Workspace), DECISIONS D-008..D-011. */
+:root {
+  /* control + chu */
+  --h-ctrl: 36px; --h-ctrl-sm: 32px; --h-bar: 56px;
+  --fs-body: 14px; --fs-small: 12px; --fs-title: 16px; --fs-h1: 22px; --fs-display: 28px;
+  --fw-medium: 500; --fw-bold: 700;
+  --font: 'Roboto', 'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
+  /* hinh khoi */
+  --r-ctrl: 4px; --r-card: 8px; --r-chip: 16px;
+  --gap: 16px; --gap-sm: 8px; --pad-card: 20px;
+  --shadow-1: 0 1px 2px rgba(60, 64, 67, .3), 0 1px 3px 1px rgba(60, 64, 67, .15);
+  /* mau (bang mau Google) */
+  --bg: #fff; --bg-app: #f8f9fa; --surface: #fff; --surface-soft: #f1f3f4;
+  --text: #202124; --text-2: #5f6368; --muted: #80868b;
+  --border: #dadce0; --border-strong: #bdc1c6;
+  --brand: #1a73e8; --brand-strong: #1967d2; --brand-soft: #e8f0fe;
+  --green: #188038; --st-ok: #188038; --st-wait: #b06000; --st-err: #c5221f;
+  --warn-bg: #fef7e0; --warn-text: #7a4b00;
+  --hov-bg: #f8f9fa; --hov-bd: var(--border-strong);
+  /* chuyen dong */
+  --ease-apple: cubic-bezier(.2, .9, .25, 1); --ease-sheet: cubic-bezier(.32, .72, 0, 1);
+  --t-fast: 120ms; --t-base: 180ms;
+}
+@media (max-width: 720px) { :root { --h-ctrl: 40px; --h-ctrl-sm: 36px; --pad-card: 16px; --fs-h1: 20px; } }
