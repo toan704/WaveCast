@@ -108,6 +108,43 @@ def has_vbcable():
     return any("cable input" in n.lower() for n in speaker_names())
 
 
+def is_vbcable_name(name):
+    low = (name or "").lower()
+    return "cable input" in low or "cable in " in low or "vb-audio" in low
+
+
+def find_loopback_speaker(name, mic_out_name):
+    """Chọn loa nguồn để thu loopback, tuyệt đối không thu lại micro ảo VB-Cable (gây hú tít tít / rít)."""
+    mic_spk = find_speaker(mic_out_name)
+    mic_id = str(mic_spk.id) if mic_spk is not None else None
+    try:
+        all_spks = list(sc.all_speakers())
+    except Exception:  # noqa: BLE001
+        all_spks = []
+
+    def is_feedback_device(spk):
+        if spk is None:
+            return False
+        if mic_id and str(spk.id) == mic_id:
+            return True
+        return is_vbcable_name(spk.name)
+
+    req = find_speaker(name)
+    if req is not None and not is_feedback_device(req):
+        return req, None
+
+    if not name or name == "default":
+        for spk in all_spks:
+            if not is_feedback_device(spk):
+                return spk, (
+                    f"Loa mặc định của Windows đang là VB-Cable (gây hú rít khi bật micro). "
+                    f"Đã tự lấy âm thanh từ: {spk.name}. Hãy đổi loa mặc định của Windows về loa thường."
+                )
+        return None, "Loa mặc định Windows đang là VB-Cable và không tìm thấy loa thật khác"
+
+    return None, "Nguồn loa đang trùng micro ảo VB-Cable (gây hú rít), hãy chọn loa khác trong Cài đặt"
+
+
 class CaptureWatcher:
     """Cho biết có ứng dụng nào đang thu âm từ micro ảo (CABLE Output) hay không.
 
@@ -172,7 +209,17 @@ class MicSink:
         self.lo_fill = int(rate * 0.035)
         self.hi_fill = int(rate * 0.13)
         self.max_fill = int(rate * 0.24)
+        self.dc_offset = 0.0
         threading.Thread(target=self._run, daemon=True).start()
+
+    @staticmethod
+    def _soft_limit(samples):
+        """Bộ giới hạn mềm C1 từ ngưỡng ±0.85: nguyên bản 100% dưới 0.85, không vỡ/rè sóng vuông khi tăng gain."""
+        abs_s = np.abs(samples)
+        over = abs_s > 0.85
+        if np.any(over):
+            samples[over] = np.sign(samples[over]) * (0.85 + 0.15 * np.tanh((abs_s[over] - 0.85) / 0.15))
+        return samples
 
     def feed(self, data):
         if self.closed.is_set() or self.missing_device:
@@ -187,13 +234,21 @@ class MicSink:
             samples = np.frombuffer(raw, dtype="<f4").copy()
         else:
             samples = np.frombuffer(raw, dtype="<i2").astype(np.float32) * (1.0 / 32768.0)
-        gain = float(self.bridge.settings["gain"])
-        if abs(gain - 1.0) > 1e-4:
-            samples *= gain
-        np.clip(samples, -1.0, 1.0, out=samples)
         n = len(samples)
         if not n:
             return
+        # Loại bỏ NaN/Inf và lệch DC của micro MEMS (gây tiếng ù/rè nền)
+        if not np.all(np.isfinite(samples)):
+            samples = np.nan_to_num(samples, nan=0.0, posinf=1.0, neginf=-1.0)
+        self.dc_offset = 0.92 * self.dc_offset + 0.08 * float(samples.mean())
+        if abs(self.dc_offset) > 1e-5:
+            samples -= self.dc_offset
+        gain = float(self.bridge.settings["gain"])
+        if abs(gain - 1.0) > 1e-4:
+            samples *= gain
+            self._soft_limit(samples)
+        else:
+            np.clip(samples, -1.0, 1.0, out=samples)
         self.bridge.mic_level = max(float(np.max(np.abs(samples))), self.bridge.mic_level * 0.85)
         with self.cond:
             if n >= self.cap:
@@ -357,6 +412,7 @@ class Bridge:
         speakers = speaker_names()
         safe = {k: v for k, v in self.settings.items() if k != "cf_token"}
         safe["cf_has_token"] = bool(self.settings.get("cf_token"))
+        _, lb_warn = find_loopback_speaker(self.settings["loopback"], self.settings["mic_out"])
         return {
             "links": self.links(),
             "tunnel": self.tunnel.status(),
@@ -367,6 +423,7 @@ class Bridge:
             "phone_url": self.phone_url,
             "ips": local_ips(),
             "vbcable": any("cable input" in n.lower() for n in speakers),
+            "loopback_warning": lb_warn,
             "speakers": speakers,
             "settings": safe,
             "mic": {"state": self.status["mic"][0], "text": self.status["mic"][1],
@@ -736,9 +793,11 @@ class PhoneSession:
         block = self.rate // 50                      # 20 ms mỗi gói gửi
         wasapi_buf = max(block * 6, int(self.rate * 0.12))  # bộ đệm WASAPI 120 ms chống đứt quãng
         try:
-            spk = find_speaker(self.bridge.settings["loopback"])
+            spk, warn = find_loopback_speaker(self.bridge.settings["loopback"], self.bridge.settings["mic_out"])
+            if warn:
+                self.bridge.log(warn)
             if spk is None:
-                self.bridge.set_status("speaker", "error", "Không tìm thấy loa")
+                self.bridge.set_status("speaker", "error", warn or "Không tìm thấy loa")
                 return
             src = sc.get_microphone(id=str(spk.id), include_loopback=True)
             last_sound = 0.0

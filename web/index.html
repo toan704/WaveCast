@@ -55,11 +55,14 @@
 const WORKLET = `
 class Capture extends AudioWorkletProcessor {
   constructor(o) { super(); this.size = o.processorOptions.size; this.buf = new Float32Array(this.size); this.n = 0; this.peak = 0; }
-  process(inputs) {
+  process(inputs, outputs) {
+    const out = outputs[0];
+    if (out) for (const c of out) c.fill(0);
     const ch = inputs[0] && inputs[0][0];
     if (ch) {
       for (let i = 0; i < ch.length; i++) {
-        const s = ch[i];
+        let s = ch[i];
+        if (!Number.isFinite(s)) s = 0;
         const a = s < 0 ? -s : s; if (a > this.peak) this.peak = a;
         this.buf[this.n++] = s;
         if (this.n === this.size) {
@@ -213,7 +216,9 @@ async function start() {
   running = true; ui(); notice('');
   try {
     if (navigator.audioSession) { try { navigator.audioSession.type = 'playback'; } catch (e) {} }
-    ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'playback' });
+    const AC = window.AudioContext || window.webkitAudioContext;
+    try { ctx = new AC({ sampleRate: 48000, latencyHint: 'playback' }); }
+    catch (e) { ctx = new AC({ latencyHint: 'playback' }); }
     await ctx.resume();
     await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' })));
     if (wantSpk) {

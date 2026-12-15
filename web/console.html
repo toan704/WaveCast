@@ -31,6 +31,10 @@
     </a>
   </div>
 
+  <div class="notice" id="loopbackNotice" hidden>
+    <p id="loopbackNoticeText"></p>
+  </div>
+
   <div class="tabs" id="tabs" role="tablist">
     <button class="tab" data-panel="pOverview" role="tab">Tổng quan</button>
     <button class="tab" data-panel="pInternet" role="tab">Internet</button>
@@ -196,6 +200,8 @@ function render() {
   if (!state) return;
   setSt('runText', offline ? 'error' : 'ok', offline ? 'Đã tắt' : 'Đang chạy');
   $('vbNotice').hidden = !!state.vbcable;
+  $('loopbackNotice').hidden = !state.loopback_warning;
+  $('loopbackNoticeText').textContent = state.loopback_warning || '';
 
   const links = state.links || [];
   const lsig = links.map((l) => l.id).join(',');
@@ -231,7 +237,8 @@ function render() {
   ddMic.setItems(sp.map((n) => ({ value: n, label: n })));
   const micMatch = sp.find((n) => n.toLowerCase().includes((state.settings.mic_out || '').toLowerCase()));
   ddMic.set(micMatch || state.settings.mic_out);
-  ddSpk.setItems([{ value: DEFAULT_LB, label: 'Loa mặc định của Windows' }].concat(sp.map((n) => ({ value: n, label: n }))));
+  const lbSp = sp.filter((n) => !/cable input|cable in |vb-audio/i.test(n));
+  ddSpk.setItems([{ value: DEFAULT_LB, label: 'Loa mặc định của Windows' }].concat(lbSp.map((n) => ({ value: n, label: n }))));
   ddSpk.set(state.settings.loopback);
   gain.set(String(state.settings.gain).replace(/\.0$/, ''));
   demand.set(String(state.settings.mic_on_demand));
