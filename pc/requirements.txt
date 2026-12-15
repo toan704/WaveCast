@@ -1,0 +1,6 @@
+numpy
+soundcard>=0.4.4
+aiohttp
+cryptography
+qrcode
+pillow

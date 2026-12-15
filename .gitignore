@@ -1,0 +1,22 @@
+.buildtools/
+dist/
+build_log.txt
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Android / Gradle
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+*.iml
+.idea/
+
+# OS
+Thumbs.db
+.DS_Store

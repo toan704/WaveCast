@@ -1,0 +1,16 @@
+/* MA TRAN TRANG THAI: mot khoi duy nhat cho moi thu bam duoc. Khong viet :hover rieng o noi khac. */
+button, a, [role="button"], .clickable { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+.ctl { height: var(--h-ctrl); min-height: var(--h-ctrl); box-sizing: border-box; border: 1px solid var(--border); border-radius: var(--r-ctrl); background: var(--surface); color: var(--text-2); font: inherit; font-size: var(--fs-body); transition: background-color var(--t-fast), border-color var(--t-fast), color var(--t-fast); }
+.ctl:hover { background: var(--hov-bg); border-color: var(--hov-bd); color: var(--text); }
+.ctl:focus, .ctl:focus-visible { outline: 0; box-shadow: none; border-color: var(--hov-bd); }
+.ctl:active { background: var(--hov-bg); border-color: var(--border); }
+.ctl-primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+.ctl-primary:hover, .ctl-primary:active, .ctl-primary:focus { background: var(--brand); border-color: var(--brand); color: #fff; filter: brightness(.96); }
+/* Cam ung: bo hover "dinh" sau khi cham, nhung KHONG dung vao nut chinh va muc dang chon (REGRESSIONS R-001). */
+@media (hover: none) {
+  .ctl:not(.ctl-primary):not(.selected):hover { background: var(--surface); border-color: var(--border); color: var(--text-2); }
+  .ctl-primary:hover, .ctl-primary:focus, .ctl-primary:active { background: var(--brand); border-color: var(--brand); color: #fff; filter: none; }
+}
+.ctl.selected { background: var(--brand-soft); border-color: transparent; color: var(--brand); }
+* { scrollbar-width: none; } *::-webkit-scrollbar { display: none; }
+input, select, textarea { font-size: 16px; } @media (min-width: 721px) { input, select, textarea { font-size: var(--fs-body); } }

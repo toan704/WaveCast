@@ -1,0 +1,44 @@
+/* KIT: thanh phan dung chung cua Phone Audio Bridge (web). Chi dung token; trang thai bam lay tu states.css. */
+html, body { margin: 0; background: var(--bg); color: var(--text); }
+body { font: var(--fs-body)/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+       -webkit-user-select: none; user-select: none; }
+.page { max-width: 420px; margin: 0 auto;
+        padding: calc(env(safe-area-inset-top) + 20px) 16px calc(env(safe-area-inset-bottom) + 24px); }
+
+/* Dau trang */
+.app-head { display: flex; align-items: center; gap: var(--gap); margin-bottom: 18px; }
+.app-head img { width: 40px; height: 40px; border-radius: var(--r-ctrl); }
+.app-title { font-size: var(--fs-title); font-weight: 700; margin: 0; }
+.app-sub { color: var(--text-2); font-size: var(--fs-small); }
+
+/* The */
+.card { border: 1px solid var(--border); border-radius: var(--r-card); padding: var(--pad-card); margin-bottom: var(--gap); }
+.card-h { font-size: var(--fs-small); font-weight: 600; color: var(--text-2); margin-bottom: 10px; }
+
+/* Control: icon + 1-2 chu */
+.ctl { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 0 14px;
+       cursor: pointer; font-weight: 600; }
+.ctl svg { width: 16px; height: 16px; flex: none; }
+.ctl.wide { width: 100%; margin-bottom: var(--gap); }
+.chips { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.ctl[disabled] { opacity: .55; cursor: default; }
+
+/* Dong trang thai: chu co mau, khong cham */
+.st-row { display: flex; align-items: baseline; gap: var(--gap); min-height: 24px; }
+.st-row + .st-row { margin-top: 6px; }
+.st-name { width: 48px; flex: none; font-weight: 600; }
+.st-text { color: var(--text-2); transition: color var(--t-base) var(--ease-apple); }
+.st-text.ok { color: var(--st-ok); }
+.st-text.wait { color: var(--st-wait); }
+.st-text.err { color: var(--st-err); }
+
+/* Ghi chu va toast */
+.note { color: var(--text-2); font-size: var(--fs-small); margin: 4px 2px 0; }
+.note.warn { color: var(--st-wait); margin-bottom: var(--gap); }
+.note:empty { display: none; }
+.toast { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 24px);
+         transform: translate(-50%, 12px); opacity: 0; pointer-events: none;
+         background: var(--text); color: #fff; border-radius: var(--r-ctrl); padding: 8px 14px;
+         font-size: var(--fs-body); white-space: nowrap;
+         transition: opacity var(--t-base) var(--ease-apple), transform var(--t-base) var(--ease-apple); }
+.toast.show { opacity: 1; transform: translate(-50%, 0); }

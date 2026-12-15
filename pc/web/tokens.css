@@ -1,0 +1,13 @@
+/* TOKEN DUY NHAT. Moi kich thuoc, mau, thoi gian trong du an doi chieu vao day. Doi o day = doi toan bo.
+   Phone Audio Bridge: brand xanh #2563EB; control 36px PC / 40px mobile (DECISIONS.md D-008). */
+:root {
+  --h-ctrl: 36px; --h-ctrl-sm: 30px; --fs-body: 13px; --fs-title: 17px; --fs-small: 12px;
+  --r-ctrl: 8px; --r-card: 12px; --gap: 12px; --pad-card: 16px;
+  --bg: #fff; --surface: #fff; --surface-soft: #f6f8fb; --text: #0f172a; --text-2: #475569; --muted: #94a3b8;
+  --border: #e6e9ee; --border-strong: #d3d8e0; --brand: #2563eb; --brand-soft: #eef3ff; --green: #16a34a;
+  --st-ok: #16a34a; --st-wait: #b45309; --st-err: #b91c1c;
+  --hov-bg: var(--surface-soft); --hov-bd: var(--border-strong);
+  --ease-apple: cubic-bezier(.2, .9, .25, 1); --ease-sheet: cubic-bezier(.32, .72, 0, 1);
+  --t-fast: 120ms; --t-base: 180ms;
+}
+@media (max-width: 720px) { :root { --h-ctrl: 40px; --h-ctrl-sm: 34px; } }

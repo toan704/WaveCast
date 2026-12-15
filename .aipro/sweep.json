@@ -1,0 +1,56 @@
+{
+ "base_url": "https://127.0.0.1:55580/",
+ "ignore_https_errors": true,
+ "boot_wait": 1200,
+ "viewports": {
+  "pc": [
+   1280,
+   800
+  ],
+  "mobile": [
+   390,
+   844
+  ]
+ },
+ "setup": [],
+ "pages": [
+  {
+   "name": "home",
+   "steps": []
+  },
+  {
+   "name": "chip-off",
+   "steps": [
+    {
+     "click": "#spkOn"
+    },
+    {
+     "wait": 200
+    }
+   ]
+  },
+  {
+   "name": "running",
+   "steps": [
+    {
+     "click": "#spkOn"
+    },
+    {
+     "click": "#main"
+    },
+    {
+     "wait": 1500
+    }
+   ]
+  }
+ ],
+ "modals": [],
+ "popovers": [],
+ "timing": [
+  {
+   "name": "chon chip",
+   "click": "#micOn",
+   "budget_ms": 120
+  }
+ ]
+}
