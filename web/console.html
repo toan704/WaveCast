@@ -69,8 +69,6 @@
           <dt>Điện thoại</dt><dd class="st" id="phonesText">Chưa kết nối</dd>
           <dt>Micro</dt><dd class="st" id="micText">Chưa kết nối</dd>
           <dt>Loa</dt><dd class="st" id="spkText">Chưa kết nối</dd>
-          <dt>Âm thanh</dt><dd class="st" id="codecText">Tự động</dd>
-          <dt>Ứng dụng dùng micro</dt><dd class="st" id="captureText">Đang kiểm tra</dd>
           <dt>Micro ảo</dt><dd class="st" id="vbText">Đang kiểm tra</dd>
         </dl>
       </div>
@@ -135,22 +133,8 @@
   <section class="panel" id="pSettings" hidden>
     <div class="card">
       <div class="field">
-        <div class="field-label">Khởi động cùng Windows</div>
-        <div class="chip-row" id="autoChoice">
-          <button class="ctl" data-value="true">Bật</button>
-          <button class="ctl" data-value="false">Tắt</button>
-        </div>
-      </div>
-      <div class="field">
-        <div class="field-label">Micro ảo</div>
-        <div class="dd" id="ddMic"><button class="ctl dd-btn"></button><div class="dd-menu" role="listbox"></div></div>
-      </div>
-      <div class="field">
-        <div class="field-label">Nguồn âm thanh cho loa</div>
-        <div class="dd" id="ddSpk"><button class="ctl dd-btn"></button><div class="dd-menu" role="listbox"></div></div>
-      </div>
-      <div class="field">
         <div class="field-label">Độ lớn micro</div>
+        <div class="field-hint">Tự động dùng micro &amp; loa của điện thoại đang kết nối. Tăng mức nếu tiếng nói nhỏ.</div>
         <div class="chip-row" id="gainChoice">
           <button class="ctl" data-value="0.5">0,5x</button>
           <button class="ctl" data-value="1">1x</button>
@@ -160,17 +144,8 @@
         </div>
       </div>
       <div class="field">
-        <div class="field-label">Chất lượng âm thanh</div>
-        <div class="field-hint">Tự động chọn Nguyên bản 32-bit trên Wi-Fi và nén nhẹ 8 lần trên Bluetooth / Internet.</div>
-        <div class="chip-row" id="modeChoice">
-          <button class="ctl" data-value="auto">Tự động</button>
-          <button class="ctl" data-value="lossless">Nguyên bản</button>
-          <button class="ctl" data-value="bluetooth">Bluetooth</button>
-        </div>
-      </div>
-      <div class="field">
-        <div class="field-label">Tiết kiệm pin</div>
-        <div class="chip-row" id="demandChoice">
+        <div class="field-label">Khởi động cùng Windows</div>
+        <div class="chip-row" id="autoChoice">
           <button class="ctl" data-value="true">Bật</button>
           <button class="ctl" data-value="false">Tắt</button>
         </div>
@@ -208,11 +183,7 @@ async function save(patch) {
   } catch (e) { Kit.toast('Chưa lưu được'); }
 }
 
-const ddMic = Kit.dropdown($('ddMic'), (v) => save({ mic_out: v }));
-const ddSpk = Kit.dropdown($('ddSpk'), (v) => save({ loopback: v }));
 const gain = Kit.choice($('gainChoice'), (v) => save({ gain: parseFloat(v) }));
-const audioMode = Kit.choice($('modeChoice'), (v) => save({ audio_mode: v }));
-const demand = Kit.choice($('demandChoice'), (v) => save({ mic_on_demand: v === 'true' }));
 const tabs = Kit.tabs($('tabs'), (id) => Kit.cache.set('tab', id));
 const auto = Kit.choice($('autoChoice'), (v) => save({ autostart: v === 'true' }));
 const cf = Kit.choice($('cfChoice'), (v) => {
@@ -261,23 +232,9 @@ function render() {
   setSt('phonesText', phones.length ? 'ok' : '', phones.length ? phones.map((p) => p.device + ' (' + p.ip + ')').join(', ') : 'Chưa kết nối');
   setSt('micText', state.mic.state === 'idle' ? '' : state.mic.state, state.mic.state === 'ok' && state.mic.level > 0.05 ? 'Đang thu tiếng' : state.mic.text);
   setSt('spkText', state.speaker.state === 'idle' ? '' : state.speaker.state, state.speaker.text);
-  const c = state.active_codec;
-  setSt('codecText', c ? 'ok' : '', c === 'adpcm' ? 'Bluetooth (48 kHz nhẹ)' : c === 'f32' ? 'Nguyên bản 32-bit Stereo'
-        : (state.settings.audio_mode === 'bluetooth' ? 'Chờ kết nối (Bluetooth)' : state.settings.audio_mode === 'lossless' ? 'Chờ kết nối (Nguyên bản)' : 'Tự động'));
-  setSt('captureText', state.capture_in_use ? 'ok' : '', state.capture_in_use === true ? 'Đang dùng'
-        : state.capture_in_use === false ? 'Không' : 'Không xác định');
   setSt('vbText', state.vbcable ? 'ok' : 'error', state.vbcable ? 'Đã cài' : 'Chưa cài');
 
-  const sp = state.speakers || [];
-  ddMic.setItems(sp.map((n) => ({ value: n, label: n })));
-  const micMatch = sp.find((n) => n.toLowerCase().includes((state.settings.mic_out || '').toLowerCase()));
-  ddMic.set(micMatch || state.settings.mic_out);
-  const lbSp = sp.filter((n) => !/cable input|cable in |vb-audio/i.test(n));
-  ddSpk.setItems([{ value: DEFAULT_LB, label: 'Loa mặc định của Windows' }].concat(lbSp.map((n) => ({ value: n, label: n }))));
-  ddSpk.set(state.settings.loopback);
   gain.set(String(state.settings.gain).replace(/\.0$/, ''));
-  audioMode.set(state.settings.audio_mode || 'auto');
-  demand.set(String(state.settings.mic_on_demand));
 
   const logs = state.logs || [];
   const sig = logs.length + (logs.length ? logs[logs.length - 1].t + logs[logs.length - 1].msg : '');

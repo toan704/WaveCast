@@ -36,7 +36,9 @@ import remote  # noqa: E402
 
 PHONE_PORT = 55580
 CONSOLE_PORT = 55581
-VERSION = "2.1"
+VERSION = "2.2"
+PKT_F32 = b"F32\x00"
+PKT_ADP = b"ADP\x00"
 
 
 # --------------------------------------------------------------------- tiện ích
@@ -167,6 +169,14 @@ def has_vbcable():
     return any("cable input" in n.lower() for n in speaker_names())
 
 
+def find_vbcable_input():
+    """Luôn tự chọn đúng thiết bị micro ảo CABLE Input của VB-Audio Virtual Cable."""
+    for spk in sc.all_speakers():
+        if "cable input" in spk.name.lower():
+            return spk
+    return None
+
+
 def is_vbcable_name(name):
     low = (name or "").lower()
     return "cable input" in low or "cable in " in low or "vb-audio" in low
@@ -287,9 +297,22 @@ class MicSink:
         return samples
 
     def feed(self, data):
-        if self.closed.is_set() or self.missing_device:
+        if self.closed.is_set() or self.missing_device or not data:
             return
-        if self.fmt == "adpcm":
+        # Nhận diện định dạng trực tiếp theo header 4 byte của từng gói (không bao giờ lệch codec khi đổi chế độ)
+        if len(data) >= 4 and data[:4] == PKT_F32:
+            raw = data[4:]
+            usable = len(raw) & ~3
+            if not usable:
+                return
+            samples = np.frombuffer(raw[:usable], dtype="<f4").copy()
+        elif len(data) >= 8 and data[:4] == PKT_ADP:
+            payload = data[4:]
+            pred, idx, _pad = struct.unpack_from("<hBB", payload, 0)
+            idx = max(0, min(88, idx))
+            pcm16, _ = audioop.adpcm2lin(payload[4:], 2, (pred, idx))
+            samples = np.frombuffer(pcm16, dtype="<i2").astype(np.float32) * (1.0 / 32768.0)
+        elif self.fmt == "adpcm":
             if len(data) <= 4:
                 return
             pred, idx, _pad = struct.unpack_from("<hBB", data, 0)
@@ -381,7 +404,7 @@ class MicSink:
 
     def _run(self):
         com_init()
-        out = find_speaker(self.bridge.settings["mic_out"])
+        out = find_vbcable_input()
         if out is None:
             self.missing_device = True
             self.bridge.set_status("mic", "error", "Thiếu VB-Cable")
@@ -444,7 +467,7 @@ class MicSink:
 class Bridge:
     def __init__(self):
         self.settings = {"mic_out": "CABLE Input", "loopback": "default", "gain": 1.0,
-                         "mic_on_demand": True, "audio_mode": "auto",
+                         "mic_on_demand": False, "audio_mode": "auto",
                          "cf_mode": "off", "cf_token": "", "cf_domain": ""}
         self._load_settings()
         self.status = {"mic": ("idle", "Chưa kết nối"),
@@ -455,8 +478,6 @@ class Bridge:
         self.sessions = {}          # id -> PhoneSession đang hoạt động
         self.phone_url = None
         self.hostname = socket.gethostname()
-        self.watcher = CaptureWatcher()
-        self.capture_in_use = None
         self.stop_event = threading.Event()
         self.on_show = None
         self.tunnel = remote.CloudflareTunnel(self.log)
@@ -533,7 +554,6 @@ class Bridge:
             "mic": {"state": self.status["mic"][0], "text": self.status["mic"][1],
                     "level": round(self.mic_level, 3)},
             "speaker": {"state": self.status["speaker"][0], "text": self.status["speaker"][1]},
-            "capture_in_use": self.capture_in_use,
             "phones": list(self.phones.values()),
             "logs": list(self.logs)[-80:],
         }
@@ -577,11 +597,17 @@ class Bridge:
         try:
             with open(self._settings_path(), encoding="utf-8") as f:
                 saved = json.load(f)
-            for k in self.settings:
+            for k in ("gain", "cf_mode", "cf_token", "cf_domain"):
                 if k in saved:
                     self.settings[k] = saved[k]
         except Exception:  # noqa: BLE001
             pass
+        # Luôn tự động chọn đúng CABLE Input, loa thật, bật mic liên tục & tự chọn codec tối ưu (D-019)
+        self.settings["mic_out"] = "CABLE Input"
+        self.settings["loopback"] = "default"
+        self.settings["mic_on_demand"] = False
+        self.settings["audio_mode"] = "auto"
+        self.settings["gain"] = min(3.0, max(0.5, float(self.settings.get("gain", 1.0))))
 
     def _save_settings(self):
         try:
@@ -595,7 +621,6 @@ class Bridge:
         set_timer_resolution(True)
         self._loop_ready = threading.Event()
         threading.Thread(target=self._run_loop, daemon=True).start()
-        threading.Thread(target=self._watch_capture, daemon=True).start()
         self._loop_ready.wait(15)
         self.apply_tunnel()
 
@@ -609,17 +634,6 @@ class Bridge:
         self.stop_event.set()
         self.tunnel.stop()
         set_timer_resolution(False)
-
-    def _watch_capture(self):
-        com_init()
-        while not self.stop_event.is_set():
-            self.capture_in_use = self.watcher.in_use()
-            time.sleep(1.0)
-
-    def mic_needed(self):
-        if not self.settings.get("mic_on_demand", True):
-            return True
-        return self.capture_in_use is not False  # không đo được -> coi như cần
 
     # ------------------------------------------------------------ máy chủ web
     def _run_loop(self):
@@ -851,7 +865,11 @@ class PhoneSession:
         await self.send_cmd(cmd="config", fmt=self.fmt, spk_ch=self.spk_ch)
         tasks = []
         if self.want_mic:
-            tasks.append(asyncio.ensure_future(self._mic_control()))
+            self.sink = MicSink(self.bridge, self.rate, fmt=self.fmt)
+            self.mic_on = True
+            await self.send_cmd(cmd="mic", on=True)
+            if not self.sink.missing_device:
+                self.bridge.set_status("mic", "ok", "Đang dùng")
         else:
             self.bridge.set_status("mic", "idle", "Tắt")
         if self.want_spk:
@@ -867,36 +885,13 @@ class PhoneSession:
                     if self.sink is None or self.sink.closed.is_set():
                         self.sink = MicSink(self.bridge, self.rate, fmt=self.fmt)
                     self.sink.feed(msg.data)
+                    if not self.sink.missing_device and self.bridge.status["mic"][0] != "ok":
+                        self.bridge.set_status("mic", "ok", "Đang dùng")
                 elif msg.type in (web.WSMsgType.CLOSE, web.WSMsgType.ERROR):
                     break
         finally:
             for t in tasks:
                 t.cancel()
-
-    async def _mic_control(self):
-        """Mỗi giây xem máy tính có cần micro không; chỉ gửi lệnh khi trạng thái đổi.
-        Tắt micro sau 8 giây không ai dùng để tránh bật tắt liên tục."""
-        idle_since = None
-        while not self.done.is_set() and not self.ws.closed:
-            needed = self.bridge.mic_needed()
-            now = time.monotonic()
-            if needed:
-                idle_since = None
-                if self.mic_on is not True:
-                    self.mic_on = True
-                    await self.send_cmd(cmd="mic", on=True)
-            else:
-                idle_since = idle_since or now
-                if self.mic_on is not False and (self.mic_on is None or now - idle_since >= 8):
-                    self.mic_on = False
-                    await self.send_cmd(cmd="mic", on=False)
-            if self.sink and self.sink.missing_device:
-                pass  # trạng thái lỗi đã ghi trong MicSink
-            elif self.mic_on:
-                self.bridge.set_status("mic", "ok", "Đang dùng")
-            else:
-                self.bridge.set_status("mic", "wait", "Đang nghỉ")
-            await asyncio.sleep(1.0)
 
     @staticmethod
     def _enqueue_speaker(spk_q, pcm):
@@ -947,12 +942,12 @@ class PhoneSession:
                     enc_l, self._adpcm_l = audioop.lin2adpcm(i16[:, 0].tobytes(), 2, self._adpcm_l)
                     enc_r, self._adpcm_r = audioop.lin2adpcm(i16[:, 1].tobytes(), 2, self._adpcm_r)
                     hdr = struct.pack("<hBBhBB", pl, il, 0, pr, ir, 0)
-                    return hdr + enc_l + enc_r
+                    return PKT_ADP + hdr + enc_l + enc_r
                 pl, il = self._adpcm_l if self._adpcm_l else (0, 0)
                 enc, self._adpcm_l = audioop.lin2adpcm(i16.tobytes(), 2, self._adpcm_l)
-                return struct.pack("<hBB", pl, il, 0) + enc
+                return PKT_ADP + struct.pack("<hBB", pl, il, 0) + enc
             if fmt == "f32":
-                return np.ascontiguousarray(arr, dtype="<f4").tobytes()
+                return PKT_F32 + np.ascontiguousarray(arr, dtype="<f4").tobytes()
             return np.ascontiguousarray(arr * 32767.0, dtype="<i2").tobytes()
 
     def _reset_adpcm(self):

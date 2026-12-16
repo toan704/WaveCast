@@ -58,10 +58,11 @@ const ADPCM_STEP = [7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,
 
 function encodeAdpcmPacket(f32, st) {
   const n = f32.length & ~1;
-  const out = new Uint8Array(4 + (n >> 1));
+  const out = new Uint8Array(8 + (n >> 1));
+  out[0] = 0x41; out[1] = 0x44; out[2] = 0x50; out[3] = 0x00; // "ADP\0"
   const dv = new DataView(out.buffer);
-  dv.setInt16(0, st.val, true);
-  out[2] = st.idx; out[3] = 0;
+  dv.setInt16(4, st.val, true);
+  out[6] = st.idx; out[7] = 0;
   let val = st.val, idx = st.idx, step = ADPCM_STEP[idx];
   for (let i = 0; i < (n >> 1); i++) {
     let byte = 0;
@@ -85,9 +86,16 @@ function encodeAdpcmPacket(f32, st) {
       step = ADPCM_STEP[idx];
       byte = k === 0 ? (delta << 4) : (byte | delta);
     }
-    out[4 + i] = byte;
+    out[8 + i] = byte;
   }
   st.val = val; st.idx = idx;
+  return out.buffer;
+}
+
+function encodeF32Packet(f32) {
+  const out = new Uint8Array(4 + f32.byteLength);
+  out[0] = 0x46; out[1] = 0x33; out[2] = 0x32; out[3] = 0x00; // "F32\0"
+  out.set(new Uint8Array(f32.buffer, f32.byteOffset, f32.byteLength), 4);
   return out.buffer;
 }
 
@@ -135,13 +143,8 @@ class Capture extends AudioWorkletProcessor {
         const a = s < 0 ? -s : s; if (a > this.peak) this.peak = a;
         this.buf[this.n++] = s;
         if (this.n === this.size) {
-          if (this.mode === 'adpcm') {
-            const pkt = encodeAdpcmPacket(this.buf, this.st);
-            this.port.postMessage({ pcm: pkt, peak: this.peak }, [pkt]);
-          } else {
-            this.port.postMessage({ pcm: this.buf.buffer, peak: this.peak }, [this.buf.buffer]);
-            this.buf = new Float32Array(this.size);
-          }
+          const pkt = this.mode === 'adpcm' ? encodeAdpcmPacket(this.buf, this.st) : encodeF32Packet(this.buf);
+          this.port.postMessage({ pcm: pkt, peak: this.peak }, [pkt]);
           this.n = 0; this.peak = 0;
         }
       }
@@ -169,19 +172,24 @@ class Player extends AudioWorkletProcessor {
         if (e.data.mode) this.mode = e.data.mode;
         return;
       }
+      const bytes = new Uint8Array(e.data);
+      if (bytes.length < 8) return;
       let frames = 0;
-      if (this.mode === 'adpcm') {
-        const bytes = new Uint8Array(e.data);
-        if (bytes.length <= 8) return;
+      const isAdp = bytes[0] === 0x41 && bytes[1] === 0x44 && bytes[2] === 0x50 && bytes[3] === 0x00;
+      const isF32 = bytes[0] === 0x46 && bytes[1] === 0x33 && bytes[2] === 0x32 && bytes[3] === 0x00;
+      if (isAdp || (!isF32 && this.mode === 'adpcm')) {
+        const off = isAdp ? 4 : 0;
+        if (bytes.length <= off + 8) return;
         const dv = new DataView(e.data);
-        const predL = dv.getInt16(0, true), idxL = bytes[2];
-        const predR = dv.getInt16(4, true), idxR = bytes[6];
-        const half = (bytes.length - 8) >> 1;
+        const predL = dv.getInt16(off, true), idxL = bytes[off + 2];
+        const predR = dv.getInt16(off + 4, true), idxR = bytes[off + 6];
+        const half = (bytes.length - off - 8) >> 1;
         frames = half * 2;
-        decodeAdpcmInto(bytes, 8, half, predL, idxL, this.ringL, this.w, this.cap);
-        this.w = decodeAdpcmInto(bytes, 8 + half, half, predR, idxR, this.ringR, this.w, this.cap);
+        decodeAdpcmInto(bytes, off + 8, half, predL, idxL, this.ringL, this.w, this.cap);
+        this.w = decodeAdpcmInto(bytes, off + 8 + half, half, predR, idxR, this.ringR, this.w, this.cap);
       } else {
-        const d = new Float32Array(e.data);
+        const off = isF32 ? 4 : 0;
+        const d = new Float32Array(e.data, off, (bytes.length - off) >> 2);
         frames = d.length >> 1;
         for (let i = 0; i < frames; i++) {
           this.ringL[this.w] = d[i * 2];
@@ -308,7 +316,7 @@ async function start() {
   if (!wantMic && !wantSpk) { Kit.toast('Hãy chọn Micro hoặc Loa'); return; }
   running = true; ui(); notice('');
   try {
-    if (navigator.audioSession) { try { navigator.audioSession.type = 'playback'; } catch (e) {} }
+    if (navigator.audioSession) { try { navigator.audioSession.type = wantMic ? 'play-and-record' : 'playback'; } catch (e) {} }
     const AC = window.AudioContext || window.webkitAudioContext;
     try { ctx = new AC({ sampleRate: 48000, latencyHint: 'playback' }); }
     catch (e) { ctx = new AC({ latencyHint: 'playback' }); }
@@ -320,11 +328,10 @@ async function start() {
     }
     await keepAwake();
     if (wantMic) {
-      // Xin quyền ngay trong lúc chạm (iOS yêu cầu), rồi tắt micro cho tới khi máy tính cần.
+      // Mở micro ngay trong thao tác chạm và giữ liên tục (tránh iOS/Android chặn mở lại khi tắt màn hình).
       if (!(await openMic())) { stop(); return; }
-      closeMic();
     }
-    setText('micText', '', wantMic ? 'Chờ máy tính cần' : 'Tắt');
+    setText('micText', wantMic ? 'ok' : '', wantMic ? 'Đang dùng' : 'Tắt');
     setText('spkText', '', wantSpk ? 'Chờ âm thanh' : 'Tắt');
     connect();
   } catch (e) {
@@ -364,9 +371,8 @@ function connect() {
   };
   sock.onclose = () => {
     if (!running || ws !== sock) return;
-    closeMic();
     setText('connText', 'error', 'Đang kết nối lại');
-    retryTimer = setTimeout(connect, 3000);
+    retryTimer = setTimeout(connect, 2000);
   };
   ws = sock;
 }
@@ -376,7 +382,7 @@ async function onCommand(c) {
     activeFmt = c.fmt;
     if (player) player.port.postMessage({ mode: activeFmt });
     if (micNodes) micNodes.node.port.postMessage({ mode: activeFmt });
-    setText('connText', 'ok', activeFmt === 'adpcm' ? 'Đã kết nối (Bluetooth)' : 'Đã kết nối (Nguyên bản)');
+    setText('connText', 'ok', activeFmt === 'adpcm' ? 'Đã kết nối (Bluetooth)' : 'Đã kết nối');
     return;
   }
   if (c.cmd !== 'mic' || !wantMic) return;
@@ -384,9 +390,6 @@ async function onCommand(c) {
     try { await ctx.resume(); } catch (e) {}
     if (ctx.state !== 'running') notice('Chạm để bật micro');
     if (await openMic()) setText('micText', 'ok', 'Đang dùng');
-  } else if (!c.on && micActive) {
-    closeMic();
-    setText('micText', '', 'Chờ máy tính cần');
   }
 }
 
@@ -397,15 +400,22 @@ async function openMic() {
   try {
     // Thu micro nguyên bản (tắt toàn bộ bộ xử lý thoại) để giữ chất lượng gốc 100%
     // và tránh trình duyệt di động chuyển sang chế độ gọi điện phát nhỏ ra loa trong.
-    micStream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: false,
-        noiseSuppression: false,
-        autoGainControl: false,
-        channelCount: { ideal: 1 },
-        sampleRate: { ideal: 48000 }
-      }
-    });
+    try {
+      micStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+          channelCount: { ideal: 1 },
+          sampleRate: { ideal: 48000 }
+        }
+      });
+    } catch (e1) {
+      if (e1 && (e1.name === 'NotAllowedError' || e1.name === 'SecurityError')) throw e1;
+      micStream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+      });
+    }
   } catch (e) {
     if (navigator.audioSession) { try { navigator.audioSession.type = wantSpk ? 'playback' : 'auto'; } catch (e2) {} }
     setText('micText', 'error', 'Chưa cấp quyền micro');

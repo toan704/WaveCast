@@ -65,36 +65,7 @@
    ]
   }
  ],
- "popovers": [
-  {
-   "name": "dd-micro-ao",
-   "before": [
-    {
-     "click": ".tab[data-panel=pSettings]"
-    },
-    {
-     "wait": 300
-    }
-   ],
-   "trigger": "#ddMic .dd-btn",
-   "selector": "#ddMic .dd-menu.open",
-   "ref": "#gainChoice .ctl"
-  },
-  {
-   "name": "dd-loa",
-   "before": [
-    {
-     "click": ".tab[data-panel=pSettings]"
-    },
-    {
-     "wait": 300
-    }
-   ],
-   "trigger": "#ddSpk .dd-btn",
-   "selector": "#ddSpk .dd-menu.open",
-   "ref": "#gainChoice .ctl"
-  }
- ],
+ "popovers": [],
  "modals": [],
  "timing": [
   {
