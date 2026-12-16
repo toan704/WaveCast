@@ -159,6 +159,7 @@ class Player extends AudioWorkletProcessor {
     this.ringL = new Float32Array(this.cap);
     this.ringR = new Float32Array(this.cap);
     this.mode = 'f32';
+    this.boost = 1.0;
     this.r = 0; this.w = 0; this.avail = 0; this.started = false;
     this.startFill = Math.floor(sampleRate * 0.08);
     this.target = Math.floor(sampleRate * 0.08);
@@ -170,6 +171,7 @@ class Player extends AudioWorkletProcessor {
     this.port.onmessage = (e) => {
       if (e.data && typeof e.data === 'object' && !(e.data instanceof ArrayBuffer)) {
         if (e.data.mode) this.mode = e.data.mode;
+        if (typeof e.data.boost === 'number') this.boost = e.data.boost;
         return;
       }
       const bytes = new Uint8Array(e.data);
@@ -255,6 +257,13 @@ class Player extends AudioWorkletProcessor {
           sL *= g; sR *= g;
           this.fadeIn--;
         }
+        if (this.boost > 1.0) {
+          sL *= this.boost; sR *= this.boost;
+          if (sL > 0.85) sL = 0.85 + 0.15 * Math.tanh((sL - 0.85) / 0.15);
+          else if (sL < -0.85) sL = -0.85 - 0.15 * Math.tanh((-sL - 0.85) / 0.15);
+          if (sR > 0.85) sR = 0.85 + 0.15 * Math.tanh((sR - 0.85) / 0.15);
+          else if (sR < -0.85) sR = -0.85 - 0.15 * Math.tanh((-sR - 0.85) / 0.15);
+        }
         this.lastL = sL; this.lastR = sR;
         if (outR) { outL[i] = sL; outR[i] = sR; }
         else { outL[i] = (sL + sR) * 0.5; }
@@ -299,7 +308,8 @@ function deviceName() {
 function ui() {
   $('mainText').textContent = running ? 'Dừng' : 'Bắt đầu';
   $('mainIcon').innerHTML = running ? ICON_STOP : ICON_PLAY;
-  $('micOn').disabled = running; $('spkOn').disabled = running;
+  $('micOn').disabled = false;
+  $('spkOn').disabled = running;
   if (!running) {
     setText('connText', '', 'Chưa bắt đầu');
     setText('micText', '', isOn('micOn') ? 'Sẵn sàng' : 'Tắt');
@@ -307,8 +317,40 @@ function ui() {
   }
 }
 
-function toggleChip(id) {
-  if (running) return;
+async function toggleChip(id) {
+  if (running) {
+    if (id !== 'micOn') return;
+    // Cho phép bật/tắt Micro trực tiếp ngay khi đang chạy: tắt Micro trên iPhone giúp chuyển ngay sang loa ngoài 100% âm lượng.
+    const b = $('micOn');
+    const next = !b.classList.contains('selected');
+    if (!next && !wantSpk) { Kit.toast('Hãy giữ ít nhất Micro hoặc Loa'); return; }
+    b.classList.toggle('selected', next);
+    b.setAttribute('aria-pressed', next);
+    wantMic = next;
+    if (next) {
+      if (await openMic()) {
+        setText('micText', 'ok', 'Đang dùng');
+        if (player) player.port.postMessage({ boost: isIOS ? 2.8 : 1.0 });
+        if (ws && ws.readyState === 1) ws.send(JSON.stringify({ cmd: 'mic_state', on: true }));
+      } else {
+        b.classList.remove('selected'); b.setAttribute('aria-pressed', false); wantMic = false;
+      }
+    } else {
+      closeMic();
+      setText('micText', '', 'Tắt');
+      if (player) player.port.postMessage({ boost: 1.0 });
+      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ cmd: 'mic_state', on: false }));
+      if (navigator.audioSession) { try { navigator.audioSession.type = 'playback'; } catch (e) {} }
+      if (spkAudio && spkDest) {
+        try {
+          spkAudio.pause(); spkAudio.srcObject = null; spkAudio.srcObject = spkDest.stream;
+          if (ctx) { await ctx.suspend(); await ctx.resume(); }
+          await spkAudio.play();
+        } catch (e) {}
+      }
+    }
+    return;
+  }
   const b = $(id); b.classList.toggle('selected'); b.setAttribute('aria-pressed', b.classList.contains('selected')); ui();
 }
 
@@ -347,6 +389,7 @@ async function start() {
     if (navigator.audioSession) { try { navigator.audioSession.type = wantMic ? 'play-and-record' : 'playback'; } catch (e) {} }
     if (wantSpk) {
       player = new AudioWorkletNode(ctx, 'player', { numberOfInputs: 0, outputChannelCount: [2] });
+      player.port.postMessage({ boost: (isIOS && wantMic) ? 2.8 : 1.0 });
       if (spkDest && spkAudio) {
         player.connect(spkDest);
         try {

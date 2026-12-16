@@ -36,7 +36,7 @@ import remote  # noqa: E402
 
 PHONE_PORT = 55580
 CONSOLE_PORT = 55581
-VERSION = "2.2.1"
+VERSION = "2.2.2"
 PKT_F32 = b"F32\x00"
 PKT_ADP = b"ADP\x00"
 
@@ -881,12 +881,26 @@ class PhoneSession:
             self.bridge.set_status("speaker", "idle", "Tắt")
         try:
             async for msg in self.ws:
-                if msg.type == web.WSMsgType.BINARY and self.want_mic:
+                if msg.type == web.WSMsgType.BINARY:
+                    self.want_mic = True
                     if self.sink is None or self.sink.closed.is_set():
                         self.sink = MicSink(self.bridge, self.rate, fmt=self.fmt)
                     self.sink.feed(msg.data)
                     if not self.sink.missing_device and self.bridge.status["mic"][0] != "ok":
                         self.bridge.set_status("mic", "ok", "Đang dùng")
+                elif msg.type == web.WSMsgType.TEXT:
+                    try:
+                        c = json.loads(msg.data)
+                    except Exception:  # noqa: BLE001
+                        c = {}
+                    if c.get("cmd") == "mic_state":
+                        on = bool(c.get("on"))
+                        self.want_mic = on
+                        if not on:
+                            self.bridge.set_status("mic", "idle", "Tắt")
+                            self.bridge.mic_level = 0.0
+                        elif self.sink and not self.sink.missing_device:
+                            self.bridge.set_status("mic", "ok", "Đang dùng")
                 elif msg.type in (web.WSMsgType.CLOSE, web.WSMsgType.ERROR):
                     break
         finally:
