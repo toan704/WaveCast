@@ -69,6 +69,7 @@
           <dt>Điện thoại</dt><dd class="st" id="phonesText">Chưa kết nối</dd>
           <dt>Micro</dt><dd class="st" id="micText">Chưa kết nối</dd>
           <dt>Loa</dt><dd class="st" id="spkText">Chưa kết nối</dd>
+          <dt>Âm thanh</dt><dd class="st" id="codecText">Tự động</dd>
           <dt>Ứng dụng dùng micro</dt><dd class="st" id="captureText">Đang kiểm tra</dd>
           <dt>Micro ảo</dt><dd class="st" id="vbText">Đang kiểm tra</dd>
         </dl>
@@ -110,6 +111,24 @@
         <dt>Cổng cần mở trên router</dt><dd>55580 (TCP)</dd>
       </dl>
     </div>
+    <div class="card">
+      <h2 class="card-h">Bluetooth (không cần Wi-Fi)</h2>
+      <dl class="kv gap-bottom">
+        <dt>Trạng thái</dt><dd class="st" id="btText">Chưa kết nối</dd>
+        <dt>Địa chỉ</dt><dd id="btUrl">Chưa có</dd>
+      </dl>
+      <div class="row">
+        <button class="ctl" id="btBtn">
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M17.71 7.71 12 2h-1v7.59L6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 11 14.41V22h1l5.71-5.71-4.3-4.29 4.3-4.29zM13 5.83l1.88 1.88L13 9.59V5.83zm1.88 10.46L13 18.17v-3.76l1.88 1.88z"/></svg>
+          Mở Bluetooth
+        </button>
+      </div>
+      <ol class="steps">
+        <li>Ghép đôi điện thoại với máy tính qua Bluetooth.</li>
+        <li>Trên điện thoại bật <b>Chia sẻ kết nối Bluetooth</b> (Android) hoặc <b>Điểm truy cập cá nhân</b> (iPhone).</li>
+        <li>Trên Windows kết nối mạng Bluetooth PAN với điện thoại, rồi quét mã QR ở tab <b>Tổng quan</b> (tự nén nhẹ 8 lần cho Bluetooth).</li>
+      </ol>
+    </div>
   </section>
 
   <!-- Cài đặt -->
@@ -138,6 +157,15 @@
           <button class="ctl" data-value="1.5">1,5x</button>
           <button class="ctl" data-value="2">2x</button>
           <button class="ctl" data-value="3">3x</button>
+        </div>
+      </div>
+      <div class="field">
+        <div class="field-label">Chất lượng âm thanh</div>
+        <div class="field-hint">Tự động chọn Nguyên bản 32-bit trên Wi-Fi và nén nhẹ 8 lần trên Bluetooth / Internet.</div>
+        <div class="chip-row" id="modeChoice">
+          <button class="ctl" data-value="auto">Tự động</button>
+          <button class="ctl" data-value="lossless">Nguyên bản</button>
+          <button class="ctl" data-value="bluetooth">Bluetooth</button>
         </div>
       </div>
       <div class="field">
@@ -183,6 +211,7 @@ async function save(patch) {
 const ddMic = Kit.dropdown($('ddMic'), (v) => save({ mic_out: v }));
 const ddSpk = Kit.dropdown($('ddSpk'), (v) => save({ loopback: v }));
 const gain = Kit.choice($('gainChoice'), (v) => save({ gain: parseFloat(v) }));
+const audioMode = Kit.choice($('modeChoice'), (v) => save({ audio_mode: v }));
 const demand = Kit.choice($('demandChoice'), (v) => save({ mic_on_demand: v === 'true' }));
 const tabs = Kit.tabs($('tabs'), (id) => Kit.cache.set('tab', id));
 const auto = Kit.choice($('autoChoice'), (v) => save({ autostart: v === 'true' }));
@@ -223,12 +252,18 @@ function render() {
   $('cfUrl').textContent = t.url || 'Chưa có';
   if (document.activeElement !== $('cfDomain') && !$('cfDomain').value) $('cfDomain').value = (state.settings.cf_domain || '').replace(/^https?:\/\//, '');
   $('pubUrl').textContent = state.public_ip ? 'https://' + state.public_ip + ':55580' : 'Đang lấy';
+  const bt = state.bluetooth || {};
+  setSt('btText', bt.connected ? 'ok' : '', bt.connected ? 'Đã kết nối' : 'Chưa kết nối');
+  $('btUrl').textContent = bt.url || 'Chưa có';
   auto.set(String(state.autostart));
 
   const phones = state.phones || [];
   setSt('phonesText', phones.length ? 'ok' : '', phones.length ? phones.map((p) => p.device + ' (' + p.ip + ')').join(', ') : 'Chưa kết nối');
   setSt('micText', state.mic.state === 'idle' ? '' : state.mic.state, state.mic.state === 'ok' && state.mic.level > 0.05 ? 'Đang thu tiếng' : state.mic.text);
   setSt('spkText', state.speaker.state === 'idle' ? '' : state.speaker.state, state.speaker.text);
+  const c = state.active_codec;
+  setSt('codecText', c ? 'ok' : '', c === 'adpcm' ? 'Bluetooth (48 kHz nhẹ)' : c === 'f32' ? 'Nguyên bản 32-bit Stereo'
+        : (state.settings.audio_mode === 'bluetooth' ? 'Chờ kết nối (Bluetooth)' : state.settings.audio_mode === 'lossless' ? 'Chờ kết nối (Nguyên bản)' : 'Tự động'));
   setSt('captureText', state.capture_in_use ? 'ok' : '', state.capture_in_use === true ? 'Đang dùng'
         : state.capture_in_use === false ? 'Không' : 'Không xác định');
   setSt('vbText', state.vbcable ? 'ok' : 'error', state.vbcable ? 'Đã cài' : 'Chưa cài');
@@ -241,6 +276,7 @@ function render() {
   ddSpk.setItems([{ value: DEFAULT_LB, label: 'Loa mặc định của Windows' }].concat(lbSp.map((n) => ({ value: n, label: n }))));
   ddSpk.set(state.settings.loopback);
   gain.set(String(state.settings.gain).replace(/\.0$/, ''));
+  audioMode.set(state.settings.audio_mode || 'auto');
   demand.set(String(state.settings.mic_on_demand));
 
   const logs = state.logs || [];
@@ -268,9 +304,13 @@ async function poll() {
 }
 
 $('copyBtn').addEventListener('click', async () => {
-  if (!state || !state.phone_url) return;
-  try { await navigator.clipboard.writeText(state.phone_url); Kit.toast('Đã sao chép link'); }
+  const target = lastUrl || (state && state.phone_url);
+  if (!target) return;
+  try { await navigator.clipboard.writeText(target); Kit.toast('Đã sao chép link'); }
   catch (e) { Kit.toast('Không sao chép được'); }
+});
+$('btBtn').addEventListener('click', async () => {
+  try { await fetch('api/open-bt', { method: 'POST' }); } catch (e) {}
 });
 $('quitBtn').addEventListener('click', async () => {
   try { await fetch('api/quit', { method: 'POST' }); } catch (e) {}

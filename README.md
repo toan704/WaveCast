@@ -5,14 +5,17 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows" />
   <img src="https://img.shields.io/badge/Clients-iOS%20Safari%20%7C%20Android%20Chrome-188038?style=flat-square" alt="Mobile Browsers" />
-  <img src="https://img.shields.io/badge/Audio-32--bit%20Float%20PCM%20%40%2048kHz-1a73e8?style=flat-square" alt="Float32 PCM" />
-  <img src="https://img.shields.io/badge/Transport-WSS%20%2B%20Cloudflare%20Tunnel-f38020?style=flat-square&logo=cloudflare&logoColor=white" alt="WebSocket & Cloudflare" />
-  <img src="https://img.shields.io/badge/UI%20Sweep-24%2F24%20Passed-16a34a?style=flat-square" alt="UI Sweep" />
+  <img src="https://img.shields.io/badge/Audio-Float32%20%7C%20Bluetooth%20ADPCM-1a73e8?style=flat-square" alt="Float32 & ADPCM" />
+  <img src="https://img.shields.io/badge/Transport-Wi--Fi%20%7C%20Bluetooth%20PAN%20%7C%20Cloudflare-f38020?style=flat-square" alt="Wi-Fi, Bluetooth PAN, Cloudflare" />
+  <img src="https://img.shields.io/badge/Release-Standalone%20.exe-16a34a?style=flat-square" alt="Standalone EXE" />
 </p>
 
-**WaveCast** *(Phone Audio Bridge)* biến bất kỳ điện thoại **iPhone hoặc Android** nào thành **micro và loa không dây chuẩn phòng thu** cho máy tính Windows — **không cần cài ứng dụng trên điện thoại**, chỉ cần quét mã QR và mở trình duyệt.
+**WaveCast** *(Phone Audio Bridge)* biến bất kỳ điện thoại **iPhone hoặc Android** nào thành **micro và loa không dây** cho máy tính Windows — **không cần cài ứng dụng trên điện thoại**, chạy bằng **1 tệp `.exe` độc lập trên Windows** (không cần cài Python hay thư viện bổ sung).
 
-Âm thanh hai chiều được truyền ở định dạng **IEEE 32-bit Float PCM nguyên bản** (Stereo 2 kênh cho loa, Mono nguyên bản không nén cho micro) với bộ đệm WASAPI 120 ms, hiệu chỉnh trôi xung nhịp mềm `±0.2%` và crossfade chống tiếng tách/rẹc.
+- **Trên Wi-Fi / USB**: truyền **IEEE 32-bit Float PCM nguyên bản 100%** (Stereo 2 kênh 48 kHz cho loa, Mono gốc cho micro).
+- **Trên Bluetooth (PAN) / Internet**: tự động chuyển sang **IMA-ADPCM 48 kHz Stereo** (`0.58 Mbps`, nhẹ hơn **8 lần**), chạy mượt ngay cả khi không có router Wi-Fi.
+
+> **Tải nhanh bản chạy ngay**: vào mục **[Releases](https://github.com/toan704/WaveCast/releases/latest)**, tải **`PhoneAudioBridge.exe`** và bấm đúp là dùng ngay.
 
 ---
 
@@ -47,14 +50,14 @@ sequenceDiagram
 
 | Hạng mục | Chiều Loa (PC → Điện thoại) | Chiều Micro (Điện thoại → PC) |
 | :--- | :--- | :--- |
-| **Định dạng âm thanh** | IEEE **32-bit Float PCM** (`<f4`), **Stereo 2 kênh** | IEEE **32-bit Float PCM** (`<f4`), **Mono gốc** |
+| **Định dạng âm thanh** | **Wi-Fi/USB**: IEEE 32-bit Float Stereo (`3.07 Mbps`)<br>**Bluetooth/4G**: IMA-ADPCM 48 kHz Stereo (`0.38 Mbps`) | **Wi-Fi/USB**: IEEE 32-bit Float Mono (`1.54 Mbps`)<br>**Bluetooth/4G**: IMA-ADPCM 48 kHz Mono (`0.19 Mbps`) |
 | **Tần số lấy mẫu** | Đồng bộ theo `AudioContext` (mặc định **48 kHz**) | Đồng bộ theo `AudioContext` (mặc định **48 kHz**) |
 | **Xử lý tín hiệu** | Nguyên bản 100% từ WASAPI Loopback | Tắt AEC / NS / AGC & VAD → giữ 100% âm gốc, tránh nhầm loa trong |
 | **Bộ đệm WASAPI** | `120 ms` + tách luồng gửi `asyncio.Queue(12)` | `120 ms` + `MicSink` Ring Buffer (`60 ms` prebuffer, `10 ms`/nhịp) |
 | **Chống giật & trôi xung** | Prebuffer `80 ms`, tự bù `±0.2%` nội suy tuyến tính | Prebuffer `60 ms`, tự bù `±0.2%` nội suy tuyến tính |
 | **Chống tiếng tách (Click)** | Crossfade `128 mẫu` khi dồn gói + fade-out `0.95ⁿ` | Crossfade `128 mẫu` + fade-in/fade-out `128 mẫu` |
 | **Định tuyến loa điện thoại** | `audioSession = "playback"` (luôn phát **loa ngoài**) | Tự trả về `"playback"` khi tắt micro, `"auto"` khi dừng |
-| **Băng thông trung bình** | `3.07 Mbps` (`384 KB/s`, chỉ gửi khi có tiếng `> -80 dBFS`) | `1.54 Mbps` (`192 KB/s`, chỉ bật khi PC đang dùng micro ảo) |
+| **Băng thông trung bình** | `3.07 Mbps` (Wi-Fi) / **`0.38 Mbps` (Bluetooth)** | `1.54 Mbps` (Wi-Fi) / **`0.19 Mbps` (Bluetooth)** |
 
 ---
 
@@ -79,7 +82,9 @@ sequenceDiagram
 
 | Chế độ | Cổng / Giao thức | Phạm vi | Ghi chú bảo mật & cài đặt |
 | :--- | :--- | :--- | :--- |
-| **Wi-Fi nội bộ (LAN)** | `HTTPS / WSS :55580` | Cùng mạng Wi-Fi | Tự tạo chứng chỉ ECDSA SECP256R1; lần đầu chọn *Truy cập trang web này* |
+| **Wi-Fi nội bộ (LAN)** | `HTTPS / WSS :55580` | Cùng mạng Wi-Fi | Tự tạo chứng chỉ ECDSA SECP256R1; chế độ mặc định **Nguyên bản 32-bit** |
+| **Bluetooth (PAN)** | `HTTPS / WSS :55580` | Không cần Wi-Fi | Ghép đôi + bật Chia sẻ kết nối Bluetooth; tự dò IP & tự nén nhẹ **0.58 Mbps** |
+| **USB Tethering** | `HTTPS / WSS :55580` | Cắm cáp trực tiếp | Tự dò card mạng USB, giữ **100% Float32 nguyên bản**, trễ cực thấp |
 | **Cloudflare Link nhanh** | Origin `127.0.0.1:55582` | Internet (4G/5G/Wi-Fi) | Tạo link `https://*.trycloudflare.com` tức thì, không cần tài khoản |
 | **Cloudflare Tên miền riêng** | Origin `127.0.0.1:55582` | Internet cố định | Dán token tunnel & tên miền trong tab **Internet** |
 | **IP công khai** | `TCP :55580` | Internet trực tiếp | Mở cổng `55580` trên router về IP máy tính |

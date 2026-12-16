@@ -20,21 +20,23 @@ import json
 import os
 import socket
 import ssl
+import struct
 import sys
 import threading
 import time
 import warnings
 
-import numpy as np
-import soundcard as sc
+warnings.filterwarnings("ignore", message=".*discontinuity.*")
+warnings.filterwarnings("ignore", category=DeprecationWarning, module="audioop")
+import audioop  # noqa: E402
+import numpy as np  # noqa: E402
+import soundcard as sc  # noqa: E402
 
-import remote
+import remote  # noqa: E402
 
 PHONE_PORT = 55580
 CONSOLE_PORT = 55581
-VERSION = "2.0"
-
-warnings.filterwarnings("ignore", message=".*discontinuity.*")
+VERSION = "2.1"
 
 
 # --------------------------------------------------------------------- tiện ích
@@ -70,22 +72,79 @@ def data_dir():
     return path
 
 
-def local_ips():
-    ips = []
+def network_interfaces():
+    """Phân loại địa chỉ IPv4 theo loại mạng: lan (Wi-Fi/Ethernet), bluetooth (PAN), usb (Tethering)."""
+    groups = {"lan": [], "bluetooth": [], "usb": []}
+    seen = set()
+    try:
+        import psutil
+        stats = psutil.net_if_stats()
+        for name, addrs in psutil.net_if_addrs().items():
+            st = stats.get(name)
+            if st is not None and not st.isup:
+                continue
+            low = name.lower()
+            if any(k in low for k in ("bluetooth", "bthpan")) or " pan" in low:
+                kind = "bluetooth"
+            elif any(k in low for k in ("rndis", "apple mobile", "usb")):
+                kind = "usb"
+            else:
+                kind = "lan"
+            for a in addrs:
+                if a.family != socket.AF_INET:
+                    continue
+                ip = a.address
+                if ip.startswith(("127.", "169.254.")) or ip in seen:
+                    continue
+                seen.add(ip)
+                groups[kind].append(ip)
+    except Exception:  # noqa: BLE001
+        pass
+
+    # Đảm bảo IP tuyến mặc định đứng đầu danh sách lan nếu thuộc lan
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.connect(("8.8.8.8", 80))
-        ips.append(s.getsockname()[0])
+        primary = s.getsockname()[0]
         s.close()
+        if not primary.startswith(("127.", "169.254.")):
+            if primary in groups["lan"]:
+                groups["lan"].remove(primary)
+                groups["lan"].insert(0, primary)
+            elif primary not in seen:
+                groups["lan"].insert(0, primary)
+                seen.add(primary)
     except OSError:
         pass
     try:
         for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
-            if not ip.startswith(("127.", "169.254.")) and ip not in ips:
-                ips.append(ip)
+            if not ip.startswith(("127.", "169.254.")) and ip not in seen:
+                groups["lan"].append(ip)
+                seen.add(ip)
     except OSError:
         pass
-    return ips
+    return groups
+
+
+def local_ips():
+    g = network_interfaces()
+    return g["lan"] + g["bluetooth"] + g["usb"]
+
+
+def is_same_subnet24(ip_a, ip_b):
+    try:
+        a = ip_a.split(".")
+        b = ip_b.split(".")
+        return len(a) == 4 and len(b) == 4 and a[:3] == b[:3]
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def is_private_ip(ip):
+    try:
+        return ipaddress.ip_address(ip).is_private
+    except ValueError:
+        return False
 
 
 def speaker_names():
@@ -212,6 +271,12 @@ class MicSink:
         self.dc_offset = 0.0
         threading.Thread(target=self._run, daemon=True).start()
 
+    def set_fmt(self, fmt):
+        if fmt != self.fmt:
+            self.fmt = fmt
+            self.sample_bytes = 4 if fmt == "f32" else 2
+            self.pending = b""
+
     @staticmethod
     def _soft_limit(samples):
         """Bộ giới hạn mềm C1 từ ngưỡng ±0.85: nguyên bản 100% dưới 0.85, không vỡ/rè sóng vuông khi tăng gain."""
@@ -224,16 +289,24 @@ class MicSink:
     def feed(self, data):
         if self.closed.is_set() or self.missing_device:
             return
-        self.pending += data
-        usable = len(self.pending) - (len(self.pending) % self.sample_bytes)
-        if not usable:
-            return
-        raw = self.pending[:usable]
-        self.pending = self.pending[usable:]
-        if self.fmt == "f32":
-            samples = np.frombuffer(raw, dtype="<f4").copy()
+        if self.fmt == "adpcm":
+            if len(data) <= 4:
+                return
+            pred, idx, _pad = struct.unpack_from("<hBB", data, 0)
+            idx = max(0, min(88, idx))
+            pcm16, _ = audioop.adpcm2lin(data[4:], 2, (pred, idx))
+            samples = np.frombuffer(pcm16, dtype="<i2").astype(np.float32) * (1.0 / 32768.0)
         else:
-            samples = np.frombuffer(raw, dtype="<i2").astype(np.float32) * (1.0 / 32768.0)
+            self.pending += data
+            usable = len(self.pending) - (len(self.pending) % self.sample_bytes)
+            if not usable:
+                return
+            raw = self.pending[:usable]
+            self.pending = self.pending[usable:]
+            if self.fmt == "f32":
+                samples = np.frombuffer(raw, dtype="<f4").copy()
+            else:
+                samples = np.frombuffer(raw, dtype="<i2").astype(np.float32) * (1.0 / 32768.0)
         n = len(samples)
         if not n:
             return
@@ -371,7 +444,7 @@ class MicSink:
 class Bridge:
     def __init__(self):
         self.settings = {"mic_out": "CABLE Input", "loopback": "default", "gain": 1.0,
-                         "mic_on_demand": True,
+                         "mic_on_demand": True, "audio_mode": "auto",
                          "cf_mode": "off", "cf_token": "", "cf_domain": ""}
         self._load_settings()
         self.status = {"mic": ("idle", "Chưa kết nối"),
@@ -379,6 +452,7 @@ class Bridge:
         self.mic_level = 0.0
         self.logs = collections.deque(maxlen=200)
         self.phones = {}            # id -> mô tả điện thoại đang kết nối
+        self.sessions = {}          # id -> PhoneSession đang hoạt động
         self.phone_url = None
         self.hostname = socket.gethostname()
         self.watcher = CaptureWatcher()
@@ -398,8 +472,16 @@ class Bridge:
 
     def links(self):
         out = []
-        if self.phone_url:
+        nets = network_interfaces()
+        if nets["lan"]:
+            self.phone_url = f"https://{nets['lan'][0]}:{PHONE_PORT}"
             out.append({"id": "lan", "label": "Wi-Fi", "url": f"{self.phone_url}/"})
+        if nets["bluetooth"]:
+            out.append({"id": "bluetooth", "label": "Bluetooth",
+                        "url": f"https://{nets['bluetooth'][0]}:{PHONE_PORT}/"})
+        if nets["usb"]:
+            out.append({"id": "usb", "label": "USB",
+                        "url": f"https://{nets['usb'][0]}:{PHONE_PORT}/"})
         t = self.tunnel.status()
         if t["state"] == "ok" and t["url"]:
             out.append({"id": "cloudflare", "label": "Cloudflare", "url": f"{t['url']}/"})
@@ -408,20 +490,42 @@ class Bridge:
                         "url": f"https://{self.public.ip}:{PHONE_PORT}/"})
         return out
 
+    def choose_fmt(self, peer, codecs):
+        """Chọn codec tối ưu: Bluetooth PAN / Internet -> adpcm (0.58 Mbps); Wi-Fi/USB -> f32 (nguyên bản)."""
+        if "adpcm" not in codecs:
+            return "f32" if "f32" in codecs else "i16"
+        mode = self.settings.get("audio_mode", "auto")
+        if mode == "bluetooth":
+            return "adpcm"
+        if mode == "lossless":
+            return "f32"
+        # Tự động theo đường truyền
+        if peer in ("127.0.0.1", "::1") or not is_private_ip(peer):
+            return "adpcm"  # Cloudflare Tunnel hoặc IP công khai
+        nets = network_interfaces()
+        if any(is_same_subnet24(peer, bt_ip) for bt_ip in nets["bluetooth"]):
+            return "adpcm"  # Bluetooth PAN
+        return "f32"
+
     def state(self):
         speakers = speaker_names()
+        nets = network_interfaces()
         safe = {k: v for k, v in self.settings.items() if k != "cf_token"}
         safe["cf_has_token"] = bool(self.settings.get("cf_token"))
         _, lb_warn = find_loopback_speaker(self.settings["loopback"], self.settings["mic_out"])
+        active_codecs = [s.fmt for s in self.sessions.values()]
+        bt_url = f"https://{nets['bluetooth'][0]}:{PHONE_PORT}/" if nets["bluetooth"] else None
         return {
             "links": self.links(),
             "tunnel": self.tunnel.status(),
             "public_ip": self.public.ip,
+            "bluetooth": {"connected": bool(nets["bluetooth"]), "ips": nets["bluetooth"], "url": bt_url},
+            "active_codec": active_codecs[0] if active_codecs else None,
             "autostart": remote.autostart_enabled(),
             "version": VERSION,
             "hostname": self.hostname,
             "phone_url": self.phone_url,
-            "ips": local_ips(),
+            "ips": nets["lan"] + nets["bluetooth"] + nets["usb"],
             "vbcable": any("cable input" in n.lower() for n in speakers),
             "loopback_warning": lb_warn,
             "speakers": speakers,
@@ -441,10 +545,11 @@ class Bridge:
             except OSError as e:
                 self.log(f"Không đổi được khởi động cùng Windows: {e}")
         tunnel_changed = any(k in patch for k in ("cf_mode", "cf_token", "cf_domain"))
+        mode_changed = "audio_mode" in patch
         if "cf_token" in patch and not str(patch["cf_token"]).strip():
             patch = {k: v for k, v in patch.items() if k != "cf_token"}  # để trống = giữ token cũ
         allowed = {"mic_out": str, "loopback": str, "gain": float, "mic_on_demand": bool,
-                   "cf_mode": str, "cf_token": str, "cf_domain": str}
+                   "audio_mode": str, "cf_mode": str, "cf_token": str, "cf_domain": str}
         for k, typ in allowed.items():
             if k in patch:
                 try:
@@ -452,11 +557,17 @@ class Bridge:
                 except (TypeError, ValueError):
                     pass
         self.settings["gain"] = min(3.0, max(0.5, self.settings["gain"]))
+        if self.settings["audio_mode"] not in ("auto", "lossless", "bluetooth"):
+            self.settings["audio_mode"] = "auto"
         if self.settings["cf_mode"] not in ("off", "quick", "token"):
             self.settings["cf_mode"] = "off"
         self._save_settings()
         if tunnel_changed:
             self.apply_tunnel()
+        if mode_changed and hasattr(self, "loop"):
+            for sess in list(self.sessions.values()):
+                new_fmt = self.choose_fmt(sess.peer, sess.codecs)
+                asyncio.run_coroutine_threadsafe(sess.apply_fmt(new_fmt), self.loop)
         self.log("Đã lưu cài đặt")
 
     def _settings_path(self):
@@ -587,7 +698,16 @@ class Bridge:
                 threading.Thread(target=bridge.on_show, daemon=True).start()
             return web.json_response({"ok": True})
 
+        async def api_open_bt(_request):
+            if sys.platform == "win32":
+                try:
+                    os.startfile("ms-settings:bluetooth")
+                except OSError:
+                    pass
+            return web.json_response({"ok": True})
+
         console_app.router.add_post("/api/show", api_show)
+        console_app.router.add_post("/api/open-bt", api_open_bt)
 
         async def api_qr(request):
             import io
@@ -655,16 +775,23 @@ class Bridge:
         rate = int(hello.get("rate", 48000))
         if not 8000 <= rate <= 96000:
             return ws
-        fmt = "f32" if hello.get("fmt") == "f32" else "i16"
+        codecs = hello.get("codecs")
+        if not isinstance(codecs, list) or not codecs:
+            codecs = [hello.get("fmt", "i16")]
+        fmt = self.choose_fmt(peer, codecs)
         spk_ch = 2 if hello.get("spk_ch") == 2 else 1
         pid = id(ws)
         device = str(hello.get("device", ""))[:40] or "Điện thoại"
-        self.phones[pid] = {"ip": peer, "device": device, "mic": want_mic, "speaker": want_spk}
-        self.log(f"{device} ({peer}) đã kết nối")
-        session = PhoneSession(self, ws, rate, want_mic, want_spk, device, fmt=fmt, spk_ch=spk_ch)
+        self.phones[pid] = {"ip": peer, "device": device, "mic": want_mic, "speaker": want_spk, "fmt": fmt}
+        mode_lbl = "Bluetooth/ADPCM" if fmt == "adpcm" else "Nguyên bản Float32"
+        self.log(f"{device} ({peer}) đã kết nối ({mode_lbl})")
+        session = PhoneSession(self, ws, rate, want_mic, want_spk, device,
+                               fmt=fmt, spk_ch=spk_ch, peer=peer, codecs=codecs)
+        self.sessions[pid] = session
         try:
             await session.run()
         finally:
+            self.sessions.pop(pid, None)
             self.phones.pop(pid, None)
             session.close()
             self.log(f"{device} ({peer}) đã ngắt")
@@ -676,18 +803,23 @@ class Bridge:
 
 
 class PhoneSession:
-    """Điều phối một điện thoại: bật/tắt micro theo nhu cầu, gửi loa nguyên bản stereo không chặn WASAPI."""
+    """Điều phối một điện thoại: bật/tắt micro theo nhu cầu, gửi loa stereo (Float32 hoặc ADPCM Bluetooth)."""
 
     SILENCE = 0.0001       # -80 dBFS: giữ trọn cả đoạn nhạc nhỏ / đuôi âm thanh
     SPEAKER_HANG = 2.0     # giữ gửi thêm 2 giây sau khi hết tiếng
 
-    def __init__(self, bridge, ws, rate, want_mic, want_spk, device, fmt="f32", spk_ch=2):
+    def __init__(self, bridge, ws, rate, want_mic, want_spk, device, fmt="f32", spk_ch=2, peer="", codecs=None):
         self.bridge, self.ws, self.rate = bridge, ws, rate
         self.want_mic, self.want_spk, self.device = want_mic, want_spk, device
         self.fmt, self.spk_ch = fmt, spk_ch
+        self.peer = peer
+        self.codecs = list(codecs or [fmt])
         self.sink = None
         self.mic_on = None
         self.done = threading.Event()
+        self._adpcm_l = None
+        self._adpcm_r = None
+        self._enc_lock = threading.Lock()
 
     def close(self):
         self.done.set()
@@ -698,8 +830,25 @@ class PhoneSession:
         if not self.ws.closed:
             await self.ws.send_str(json.dumps(cmd))
 
+    async def apply_fmt(self, new_fmt):
+        if new_fmt == self.fmt:
+            return
+        with self._enc_lock:
+            self.fmt = new_fmt
+            self._adpcm_l = None
+            self._adpcm_r = None
+        if self.sink:
+            self.sink.set_fmt(new_fmt)
+        for p in self.bridge.phones.values():
+            if p.get("ip") == self.peer:
+                p["fmt"] = new_fmt
+        await self.send_cmd(cmd="config", fmt=new_fmt, spk_ch=self.spk_ch)
+        lbl = "Bluetooth/ADPCM" if new_fmt == "adpcm" else "Nguyên bản Float32"
+        self.bridge.log(f"Đổi chế độ âm thanh sang {lbl}")
+
     async def run(self):
         from aiohttp import web
+        await self.send_cmd(cmd="config", fmt=self.fmt, spk_ch=self.spk_ch)
         tasks = []
         if self.want_mic:
             tasks.append(asyncio.ensure_future(self._mic_control()))
@@ -784,9 +933,32 @@ class PhoneSession:
         else:
             arr = data.mean(axis=1) if data.ndim == 2 else data
         arr = np.clip(arr, -1.0, 1.0)
-        if self.fmt == "f32":
-            return np.ascontiguousarray(arr, dtype="<f4").tobytes()
-        return np.ascontiguousarray(arr * 32767.0, dtype="<i2").tobytes()
+        with self._enc_lock:
+            fmt = self.fmt
+            if fmt == "adpcm":
+                # Đảm bảo số khung chẵn cho IMA-ADPCM (2 mẫu/byte)
+                n = len(arr) & ~1
+                if n == 0:
+                    return b""
+                i16 = np.ascontiguousarray(arr[:n] * 32767.0, dtype="<i2")
+                if self.spk_ch == 2:
+                    pl, il = self._adpcm_l if self._adpcm_l else (0, 0)
+                    pr, ir = self._adpcm_r if self._adpcm_r else (0, 0)
+                    enc_l, self._adpcm_l = audioop.lin2adpcm(i16[:, 0].tobytes(), 2, self._adpcm_l)
+                    enc_r, self._adpcm_r = audioop.lin2adpcm(i16[:, 1].tobytes(), 2, self._adpcm_r)
+                    hdr = struct.pack("<hBBhBB", pl, il, 0, pr, ir, 0)
+                    return hdr + enc_l + enc_r
+                pl, il = self._adpcm_l if self._adpcm_l else (0, 0)
+                enc, self._adpcm_l = audioop.lin2adpcm(i16.tobytes(), 2, self._adpcm_l)
+                return struct.pack("<hBB", pl, il, 0) + enc
+            if fmt == "f32":
+                return np.ascontiguousarray(arr, dtype="<f4").tobytes()
+            return np.ascontiguousarray(arr * 32767.0, dtype="<i2").tobytes()
+
+    def _reset_adpcm(self):
+        with self._enc_lock:
+            self._adpcm_l = None
+            self._adpcm_r = None
 
     def _speaker_pump(self, loop, spk_q):
         com_init()
@@ -819,12 +991,15 @@ class PhoneSession:
                             ramp = np.linspace(1.0, 0.0, len(data), dtype=np.float32)
                             tail = data * (ramp[:, None] if data.ndim == 2 else ramp)
                             pcm = self._encode_speaker(tail)
-                            loop.call_soon_threadsafe(self._enqueue_speaker, spk_q, pcm)
+                            self._reset_adpcm()
+                            if pcm:
+                                loop.call_soon_threadsafe(self._enqueue_speaker, spk_q, pcm)
                             continue
                     if not active:
                         continue  # im lặng: không gửi gì, điện thoại được nghỉ
                     pcm = self._encode_speaker(data)
-                    loop.call_soon_threadsafe(self._enqueue_speaker, spk_q, pcm)
+                    if pcm:
+                        loop.call_soon_threadsafe(self._enqueue_speaker, spk_q, pcm)
         except Exception:  # noqa: BLE001
             pass
 

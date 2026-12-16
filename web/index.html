@@ -53,8 +53,77 @@
 <script src="kit.js"></script>
 <script>
 const WORKLET = `
+const ADPCM_IDX = [-1,-1,-1,-1,2,4,6,8,-1,-1,-1,-1,2,4,6,8];
+const ADPCM_STEP = [7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,97,107,118,130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,724,796,876,963,1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,3327,3660,4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,12635,13899,15289,16818,18500,20350,22385,24623,27086,29794,32767];
+
+function encodeAdpcmPacket(f32, st) {
+  const n = f32.length & ~1;
+  const out = new Uint8Array(4 + (n >> 1));
+  const dv = new DataView(out.buffer);
+  dv.setInt16(0, st.val, true);
+  out[2] = st.idx; out[3] = 0;
+  let val = st.val, idx = st.idx, step = ADPCM_STEP[idx];
+  for (let i = 0; i < (n >> 1); i++) {
+    let byte = 0;
+    for (let k = 0; k < 2; k++) {
+      let f = f32[i * 2 + k];
+      if (f > 1) f = 1; else if (f < -1) f = -1;
+      const sample = (f * 32767) | 0;
+      let diff = sample - val, sign = 0;
+      if (diff < 0) { sign = 8; diff = -diff; }
+      let delta = 0, vpdiff = step >> 3;
+      if (diff >= step) { delta = 4; diff -= step; vpdiff += step; }
+      let s2 = step >> 1;
+      if (diff >= s2) { delta |= 2; diff -= s2; vpdiff += s2; }
+      s2 >>= 1;
+      if (diff >= s2) { delta |= 1; vpdiff += s2; }
+      val = sign ? (val - vpdiff) : (val + vpdiff);
+      if (val > 32767) val = 32767; else if (val < -32768) val = -32768;
+      delta |= sign;
+      idx += ADPCM_IDX[delta];
+      if (idx < 0) idx = 0; else if (idx > 88) idx = 88;
+      step = ADPCM_STEP[idx];
+      byte = k === 0 ? (delta << 4) : (byte | delta);
+    }
+    out[4 + i] = byte;
+  }
+  st.val = val; st.idx = idx;
+  return out.buffer;
+}
+
+function decodeAdpcmInto(bytes, offset, len, pred, index, ring, w, cap) {
+  let val = pred, idx = index < 0 ? 0 : (index > 88 ? 88 : index), step = ADPCM_STEP[idx];
+  for (let i = 0; i < len; i++) {
+    const b = bytes[offset + i];
+    for (let k = 0; k < 2; k++) {
+      const delta = k === 0 ? ((b >> 4) & 0x0f) : (b & 0x0f);
+      let vpdiff = step >> 3;
+      if (delta & 4) vpdiff += step;
+      if (delta & 2) vpdiff += step >> 1;
+      if (delta & 1) vpdiff += step >> 2;
+      val = (delta & 8) ? (val - vpdiff) : (val + vpdiff);
+      if (val > 32767) val = 32767; else if (val < -32768) val = -32768;
+      idx += ADPCM_IDX[delta];
+      if (idx < 0) idx = 0; else if (idx > 88) idx = 88;
+      step = ADPCM_STEP[idx];
+      ring[w] = val / 32768;
+      w = (w + 1) % cap;
+    }
+  }
+  return w;
+}
+
 class Capture extends AudioWorkletProcessor {
-  constructor(o) { super(); this.size = o.processorOptions.size; this.buf = new Float32Array(this.size); this.n = 0; this.peak = 0; }
+  constructor(o) {
+    super();
+    this.size = (o.processorOptions.size) & ~1;
+    this.mode = o.processorOptions.mode || 'f32';
+    this.buf = new Float32Array(this.size);
+    this.n = 0; this.peak = 0; this.st = { val: 0, idx: 0 };
+    this.port.onmessage = (e) => {
+      if (e.data && e.data.mode) { this.mode = e.data.mode; this.st = { val: 0, idx: 0 }; }
+    };
+  }
   process(inputs, outputs) {
     const out = outputs[0];
     if (out) for (const c of out) c.fill(0);
@@ -66,8 +135,14 @@ class Capture extends AudioWorkletProcessor {
         const a = s < 0 ? -s : s; if (a > this.peak) this.peak = a;
         this.buf[this.n++] = s;
         if (this.n === this.size) {
-          this.port.postMessage({ pcm: this.buf.buffer, peak: this.peak }, [this.buf.buffer]);
-          this.buf = new Float32Array(this.size); this.n = 0; this.peak = 0;
+          if (this.mode === 'adpcm') {
+            const pkt = encodeAdpcmPacket(this.buf, this.st);
+            this.port.postMessage({ pcm: pkt, peak: this.peak }, [pkt]);
+          } else {
+            this.port.postMessage({ pcm: this.buf.buffer, peak: this.peak }, [this.buf.buffer]);
+            this.buf = new Float32Array(this.size);
+          }
+          this.n = 0; this.peak = 0;
         }
       }
     }
@@ -80,6 +155,7 @@ class Player extends AudioWorkletProcessor {
     this.cap = sampleRate * 2;
     this.ringL = new Float32Array(this.cap);
     this.ringR = new Float32Array(this.cap);
+    this.mode = 'f32';
     this.r = 0; this.w = 0; this.avail = 0; this.started = false;
     this.startFill = Math.floor(sampleRate * 0.08);
     this.target = Math.floor(sampleRate * 0.08);
@@ -89,12 +165,29 @@ class Player extends AudioWorkletProcessor {
     this.fadeIn = 0; this.lastL = 0; this.lastR = 0;
     this.xfadeFrom = 0; this.xfadeLeft = 0; this.xfadeTotal = 128;
     this.port.onmessage = (e) => {
-      const d = new Float32Array(e.data);
-      const frames = d.length >> 1;
-      for (let i = 0; i < frames; i++) {
-        this.ringL[this.w] = d[i * 2];
-        this.ringR[this.w] = d[i * 2 + 1];
-        this.w = (this.w + 1) % this.cap;
+      if (e.data && typeof e.data === 'object' && !(e.data instanceof ArrayBuffer)) {
+        if (e.data.mode) this.mode = e.data.mode;
+        return;
+      }
+      let frames = 0;
+      if (this.mode === 'adpcm') {
+        const bytes = new Uint8Array(e.data);
+        if (bytes.length <= 8) return;
+        const dv = new DataView(e.data);
+        const predL = dv.getInt16(0, true), idxL = bytes[2];
+        const predR = dv.getInt16(4, true), idxR = bytes[6];
+        const half = (bytes.length - 8) >> 1;
+        frames = half * 2;
+        decodeAdpcmInto(bytes, 8, half, predL, idxL, this.ringL, this.w, this.cap);
+        this.w = decodeAdpcmInto(bytes, 8 + half, half, predR, idxR, this.ringR, this.w, this.cap);
+      } else {
+        const d = new Float32Array(e.data);
+        frames = d.length >> 1;
+        for (let i = 0; i < frames; i++) {
+          this.ringL[this.w] = d[i * 2];
+          this.ringR[this.w] = d[i * 2 + 1];
+          this.w = (this.w + 1) % this.cap;
+        }
       }
       this.avail += frames;
       if (this.avail > this.cap - 256) {
@@ -181,7 +274,7 @@ const ICON_STOP = '<path d="M6 6h12v12H6z"/>';
 const IDLE_SUSPEND_MS = 30000; // không dùng micro và không có tiếng loa -> tạm nghỉ bộ xử lý âm thanh
 
 let running = false, ctx = null, ws = null, micStream = null, micNodes = null, player = null;
-let wakeLock = null, wantMic = true, wantSpk = true, micActive = false;
+let wakeLock = null, wantMic = true, wantSpk = true, micActive = false, activeFmt = 'f32';
 let lastSpeakerData = 0, retryTimer = 0, level = 0;
 
 function setText(id, cls, text) { const el = $(id); el.className = 'st' + (cls ? ' ' + cls : ''); el.textContent = text; }
@@ -258,7 +351,7 @@ function connect() {
   const sock = new WebSocket(wsURL);
   sock.binaryType = 'arraybuffer';
   sock.onopen = () => {
-    sock.send(JSON.stringify({ mic: wantMic, speaker: wantSpk, rate: ctx.sampleRate, device: deviceName(), fmt: 'f32', spk_ch: 2 }));
+    sock.send(JSON.stringify({ mic: wantMic, speaker: wantSpk, rate: ctx.sampleRate, device: deviceName(), fmt: 'f32', codecs: ['f32', 'adpcm'], spk_ch: 2 }));
     setText('connText', 'ok', 'Đã kết nối');
   };
   sock.onmessage = (e) => {
@@ -279,6 +372,13 @@ function connect() {
 }
 
 async function onCommand(c) {
+  if (c.cmd === 'config' && c.fmt) {
+    activeFmt = c.fmt;
+    if (player) player.port.postMessage({ mode: activeFmt });
+    if (micNodes) micNodes.node.port.postMessage({ mode: activeFmt });
+    setText('connText', 'ok', activeFmt === 'adpcm' ? 'Đã kết nối (Bluetooth)' : 'Đã kết nối (Nguyên bản)');
+    return;
+  }
   if (c.cmd !== 'mic' || !wantMic) return;
   if (c.on && !micActive) {
     try { await ctx.resume(); } catch (e) {}
@@ -314,7 +414,7 @@ async function openMic() {
   }
   if (ctx && ctx.state !== 'running') { try { await ctx.resume(); } catch (e) {} }
   const src = ctx.createMediaStreamSource(micStream);
-  const node = new AudioWorkletNode(ctx, 'capture', { processorOptions: { size: Math.round(ctx.sampleRate / 50) }, outputChannelCount: [1] });
+  const node = new AudioWorkletNode(ctx, 'capture', { processorOptions: { size: Math.round(ctx.sampleRate / 50), mode: activeFmt }, outputChannelCount: [1] });
   const silent = ctx.createGain(); silent.gain.value = 0;
   src.connect(node).connect(silent).connect(ctx.destination);
   node.port.onmessage = (e) => sendMic(e.data);
