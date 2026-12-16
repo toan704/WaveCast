@@ -289,15 +289,39 @@ async function toggleChip(id) {
   const b = $(id); b.classList.toggle('selected'); b.setAttribute('aria-pressed', b.classList.contains('selected')); ui();
 }
 
+async function warmMicPermission() {
+  // Xin quyền micro 1 lần ngay trong cử chỉ chạm 'Bắt đầu' (bắt buộc trên iOS Safari),
+  // rồi dừng track ngay lập tức và trả AudioSession về thuần 'playback' để giữ 100% loa ngoài Media!
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+    s.getTracks().forEach((t) => t.stop());
+    resetPlaybackSession();
+    return true;
+  } catch (e) {
+    resetPlaybackSession();
+    return false;
+  }
+}
+
 /* ------------------------------------------------------------------ bắt đầu / dừng */
 async function start() {
   wantMic = isOn('micOn'); wantSpk = isOn('spkOn');
   if (!wantMic && !wantSpk) { Kit.toast('Hãy chọn Micro hoặc Loa'); return; }
   running = true; micPinned = false; pcNeedsMic = false; ui(); notice('');
   try {
-    // Luôn khởi động thuần 'playback' (KHÔNG mở getUserMedia ngay) để iPhone giữ 100% âm lượng media stereo gốc,
-    // không bị bật 'Âm lượng cuộc gọi'. Micro tự mở khi app trên PC cần thu âm (hoặc chạm nút Micro).
+    if (wantMic && wantSpk) {
+      // Xin quyền micro 1 lần rồi nhả ngay trước khi khởi tạo AudioContext thuần 'playback'
+      const granted = await warmMicPermission();
+      if (!running) return;
+      if (!granted) {
+        wantMic = false;
+        $('micOn').classList.remove('selected');
+        $('micOn').setAttribute('aria-pressed', false);
+        Kit.toast('Chưa cấp quyền micro — vẫn phát Loa bình thường');
+      }
+    }
     await initAudioContext('playback');
+    if (!running) return;
     await keepAwake();
     if (wantMic && !wantSpk) {
       if (!(await openMic(false))) { stop(); return; }
@@ -305,6 +329,8 @@ async function start() {
       setText('micText', 'ok', 'Đang dùng');
     } else {
       setText('micText', wantMic ? 'wait' : '', wantMic ? 'Chờ app gọi' : 'Tắt');
+      // Nhắc lại session 'playback' sau 150ms phòng trường hợp iOS mediaserverd vừa đóng track warm-up
+      setTimeout(() => { if (running && !micActive) resetPlaybackSession(); }, 150);
     }
     setText('spkText', '', wantSpk ? 'Chờ âm thanh' : 'Tắt');
     connect();
@@ -347,7 +373,12 @@ async function handleCmd(c) {
       closeMic();
       resetPlaybackSession();
       if (ctx && ctx.state === 'running') {
-        try { await ctx.suspend(); await ctx.resume(); } catch (e) {}
+        try {
+          await ctx.suspend();
+          await new Promise((r) => setTimeout(r, 80));
+          resetPlaybackSession();
+          if (ctx && running) await ctx.resume();
+        } catch (e) {}
       }
     }
     setText('micText', 'wait', 'Chờ app gọi');

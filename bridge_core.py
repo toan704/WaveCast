@@ -33,7 +33,7 @@ import remote  # noqa: E402
 
 PHONE_PORT = 55580
 CONSOLE_PORT = 55581
-VERSION = "2.3.1"
+VERSION = "2.3.2"
 PKT_F32 = b"F32\x00"
 
 
@@ -728,6 +728,7 @@ class PhoneSession:
                 else:
                     if self.sink is None or not self.sink.missing_device:
                         self.bridge.set_status("mic", "ok", "Đang dùng")
+                    self.bridge.log("Phát hiện app PC dùng micro — đã bật micro điện thoại")
                 loop.call_soon_threadsafe(asyncio.ensure_future, self.send_cmd(cmd="mic", on=desired))
             self.done.wait(0.35)
 
