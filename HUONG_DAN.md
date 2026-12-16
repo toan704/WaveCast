@@ -17,12 +17,6 @@ Biến điện thoại (iPhone hoặc Android) thành micro và loa không dây 
 - Đóng cửa sổ thì chương trình vẫn chạy ở khay hệ thống; bấm biểu tượng ở khay để mở lại, chọn Thoát để tắt hẳn.
 - Bật **Khởi động cùng Windows** trong tab Cài đặt: chương trình tự chạy ẩn mỗi khi bật máy.
 
-## Dùng qua Bluetooth (không cần Wi-Fi)
-1. Ghép đôi điện thoại với máy tính qua Bluetooth (có thể bấm **Mở Bluetooth** trong tab Internet).
-2. Trên điện thoại bật **Chia sẻ kết nối Bluetooth** (Android) hoặc **Điểm truy cập cá nhân** (iPhone).
-3. Trên Windows kết nối mạng Bluetooth PAN với điện thoại (*Connect using → Access point*).
-4. Mở tab **Tổng quan**, chọn chip **Bluetooth** và quét mã QR. WaveCast tự chuyển sang chế độ nén nhẹ 8 lần (**IMA-ADPCM 48 kHz Stereo**, chỉ ~0.58 Mbps) để chạy mượt qua Bluetooth.
-
 ## Dùng qua Internet
 - **Cloudflare, Link nhanh**: bấm là có link https dạng trycloudflare.com (đổi mỗi lần bật), không cần tài khoản.
 - **Cloudflare, Tên miền riêng**: tạo tunnel trong Cloudflare Zero Trust, thêm Public Hostname trỏ tới `http://localhost:55582`, rồi dán token và tên miền vào tab Internet.

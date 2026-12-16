@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v2.1.0)'
+        description: 'Release tag (e.g. v2.3.0)'
         required: false
-        default: 'v2.1.0'
+        default: 'v2.3.0'
 
 permissions:
   contents: write
@@ -42,8 +42,6 @@ jobs:
             --collect-data soundcard `
             --hidden-import pystray._win32 `
             --hidden-import pycaw.pycaw `
-            --hidden-import psutil `
-            --hidden-import audioop `
             --hidden-import bridge_core `
             --hidden-import remote `
             --collect-all webview `
@@ -71,11 +69,11 @@ jobs:
 
           **Tải về `PhoneAudioBridge.exe` và bấm đúp là chạy ngay — không cần cài Python hay thư viện bổ sung.**
 
-          ### Điểm mới
-          - **Hỗ trợ kết nối qua Bluetooth (PAN) không cần Wi-Fi**: tự dò card mạng Bluetooth, hiển thị sẵn link & mã QR ở tab **Tổng quan**, kèm nút **Mở Bluetooth** 1 chạm.
-          - **Chế độ nén nhẹ 8× (IMA-ADPCM 48 kHz Stereo — 0.58 Mbps)**: tự động kích hoạt trên Bluetooth PAN / Cloudflare / Internet và giữ nguyên **Float32 32-bit Stereo (4.6 Mbps)** trên Wi-Fi / USB; có thể chọn thủ công trong **Cài đặt → Chất lượng âm thanh**.
-          - **Chống hú rít & rẹc rẹc hai chiều**: tự chặn vòng lặp VB-Cable, bộ giới hạn mềm C1 chống vỡ tiếng, đệm WASAPI 120 ms, Windows timer 1 ms, nội suy bù trôi xung nhịp ±0.2% và crossfade 128 mẫu.
-          - **Không lớp phủ che màn hình** và ưu tiên **loa ngoài** trên điện thoại.
+          ### Điểm nổi bật
+          - **Thuần Wi-Fi 100% nguyên bản (Lossless IEEE Float32 @ 48 kHz)**: truyền thẳng âm thanh 32-bit Float không nén hai chiều giữa PC và điện thoại, đã bỏ hoàn toàn chế độ nén ADPCM / Bluetooth để tối ưu độ ổn định và chất lượng tối đa.
+          - **Âm lượng & chất lượng loa điện thoại chuẩn 100% nguyên bản**: kết nối trực tiếp AudioWorklet tới `AudioContext.destination` ở chế độ `'playback'` (bỏ nhánh WebRTC `<audio>` và bỏ khuếch đại nhân tạo), khi tắt **Micro** trên điện thoại sẽ tự đóng luồng micro và khôi phục nguyên âm lượng loa ngoài stereo như nghe trực tiếp trên máy.
+          - **Tự động định tuyến loa + micro không cần chọn rườm rà**: tự nhận `CABLE Input` cho micro ảo, tự né VB-Cable khi lấy loopback loa PC (chống hú rít tuyệt đối), giữ luồng micro luôn mở ổn định khi bật.
+          - **Chống rẹc rẹc & chống vỡ tiếng**: Windows timer 1 ms, `TCP_NODELAY`, đệm WASAPI 120 ms, bù trôi xung nhịp ±0.2%, crossfade 128 mẫu và bộ giới hạn mềm C1 chống hú/vỡ tiếng.
 
           > **Lưu ý micro ảo**: Loa không dây (PC → điện thoại) hoạt động ngay không cần cài gì. Để Meet/Zalo/Teams nhận micro từ điện thoại, cài 1 lần [VB-Audio Virtual Cable](https://vb-audio.com/Cable/) (có sẵn nút tải trong app).
           "@

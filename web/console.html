@@ -109,24 +109,6 @@
         <dt>Cổng cần mở trên router</dt><dd>55580 (TCP)</dd>
       </dl>
     </div>
-    <div class="card">
-      <h2 class="card-h">Bluetooth (không cần Wi-Fi)</h2>
-      <dl class="kv gap-bottom">
-        <dt>Trạng thái</dt><dd class="st" id="btText">Chưa kết nối</dd>
-        <dt>Địa chỉ</dt><dd id="btUrl">Chưa có</dd>
-      </dl>
-      <div class="row">
-        <button class="ctl" id="btBtn">
-          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M17.71 7.71 12 2h-1v7.59L6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 11 14.41V22h1l5.71-5.71-4.3-4.29 4.3-4.29zM13 5.83l1.88 1.88L13 9.59V5.83zm1.88 10.46L13 18.17v-3.76l1.88 1.88z"/></svg>
-          Mở Bluetooth
-        </button>
-      </div>
-      <ol class="steps">
-        <li>Ghép đôi điện thoại với máy tính qua Bluetooth.</li>
-        <li>Trên điện thoại bật <b>Chia sẻ kết nối Bluetooth</b> (Android) hoặc <b>Điểm truy cập cá nhân</b> (iPhone).</li>
-        <li>Trên Windows kết nối mạng Bluetooth PAN với điện thoại, rồi quét mã QR ở tab <b>Tổng quan</b> (tự nén nhẹ 8 lần cho Bluetooth).</li>
-      </ol>
-    </div>
   </section>
 
   <!-- Cài đặt -->
@@ -223,9 +205,6 @@ function render() {
   $('cfUrl').textContent = t.url || 'Chưa có';
   if (document.activeElement !== $('cfDomain') && !$('cfDomain').value) $('cfDomain').value = (state.settings.cf_domain || '').replace(/^https?:\/\//, '');
   $('pubUrl').textContent = state.public_ip ? 'https://' + state.public_ip + ':55580' : 'Đang lấy';
-  const bt = state.bluetooth || {};
-  setSt('btText', bt.connected ? 'ok' : '', bt.connected ? 'Đã kết nối' : 'Chưa kết nối');
-  $('btUrl').textContent = bt.url || 'Chưa có';
   auto.set(String(state.autostart));
 
   const phones = state.phones || [];
@@ -265,9 +244,6 @@ $('copyBtn').addEventListener('click', async () => {
   if (!target) return;
   try { await navigator.clipboard.writeText(target); Kit.toast('Đã sao chép link'); }
   catch (e) { Kit.toast('Không sao chép được'); }
-});
-$('btBtn').addEventListener('click', async () => {
-  try { await fetch('api/open-bt', { method: 'POST' }); } catch (e) {}
 });
 $('quitBtn').addEventListener('click', async () => {
   try { await fetch('api/quit', { method: 'POST' }); } catch (e) {}

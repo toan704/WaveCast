@@ -56,8 +56,6 @@ try {
                '--collect-data', 'soundcard',
                '--hidden-import', 'pystray._win32',
                '--hidden-import', 'pycaw.pycaw',
-               '--hidden-import', 'psutil',
-               '--hidden-import', 'audioop',
                '--hidden-import', 'bridge_core',
                '--hidden-import', 'remote',
                '--collect-all', 'webview',

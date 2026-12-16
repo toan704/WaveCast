@@ -6,5 +6,4 @@ qrcode
 pillow
 pystray
 pycaw
-psutil
 pywebview
