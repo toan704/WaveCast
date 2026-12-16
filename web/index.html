@@ -201,6 +201,7 @@ const workletUrl = URL.createObjectURL(new Blob([WORKLET], { type: 'application/
 
 let running = false, ctx = null, ws = null, micStream = null, micNodes = null, player = null;
 let wakeLock = null, wantMic = true, wantSpk = true, micActive = false;
+let micPinned = false, pcNeedsMic = false;
 let lastSpeakerData = 0, retryTimer = 0, level = 0;
 
 function setText(id, cls, text) { const el = $(id); el.className = 'st' + (cls ? ' ' + cls : ''); el.textContent = text; }
@@ -224,11 +225,21 @@ function ui() {
   }
 }
 
+function resetPlaybackSession() {
+  if (navigator.audioSession) {
+    try {
+      navigator.audioSession.type = 'auto';
+      navigator.audioSession.type = 'playback';
+    } catch (e) {}
+  }
+}
+
 async function initAudioContext(sessionType) {
   const oldCtx = ctx;
   ctx = null; player = null;
   const closeP = oldCtx ? oldCtx.close().catch(() => {}) : Promise.resolve();
-  if (navigator.audioSession) { try { navigator.audioSession.type = sessionType; } catch (e) {} }
+  if (sessionType === 'playback') resetPlaybackSession();
+  else if (navigator.audioSession) { try { navigator.audioSession.type = sessionType; } catch (e) {} }
   const AC = window.AudioContext || window.webkitAudioContext;
   let newCtx;
   try { newCtx = new AC({ sampleRate: 48000, latencyHint: 'playback' }); }
@@ -251,24 +262,27 @@ async function toggleChip(id) {
   if (running) {
     if (id !== 'micOn') return;
     const b = $('micOn');
-    const next = !b.classList.contains('selected');
-    if (!next && !wantSpk) { Kit.toast('Hãy giữ ít nhất Micro hoặc Loa'); return; }
-    b.classList.toggle('selected', next);
-    b.setAttribute('aria-pressed', next);
-    wantMic = next;
-    if (next) {
-      if (await openMic()) {
+    if (micActive) {
+      if (!wantSpk) { Kit.toast('Hãy giữ ít nhất Micro hoặc Loa'); return; }
+      closeMic();
+      micPinned = false; wantMic = false;
+      b.classList.remove('selected'); b.setAttribute('aria-pressed', false);
+      notice('');
+      setText('micText', '', 'Tắt');
+      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ cmd: 'mic_state', on: false }));
+      // Khởi tạo lại AudioContext thuần 'playback' ngay trong cử chỉ chạm để iPhone thoát hẳn chế độ cuộc gọi.
+      await initAudioContext('playback');
+    } else {
+      b.classList.add('selected'); b.setAttribute('aria-pressed', true);
+      wantMic = true;
+      if (await openMic(false)) {
+        micPinned = !pcNeedsMic;
+        notice('');
         setText('micText', 'ok', 'Đang dùng');
         if (ws && ws.readyState === 1) ws.send(JSON.stringify({ cmd: 'mic_state', on: true }));
       } else {
         b.classList.remove('selected'); b.setAttribute('aria-pressed', false); wantMic = false;
       }
-    } else {
-      // Tắt Micro: đóng hẳn track + khởi tạo lại AudioContext thuần 'playback' để iPhone trả ngay loa ngoài stereo 100% nguyên bản.
-      closeMic();
-      setText('micText', '', 'Tắt');
-      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ cmd: 'mic_state', on: false }));
-      await initAudioContext('playback');
     }
     return;
   }
@@ -279,14 +293,19 @@ async function toggleChip(id) {
 async function start() {
   wantMic = isOn('micOn'); wantSpk = isOn('spkOn');
   if (!wantMic && !wantSpk) { Kit.toast('Hãy chọn Micro hoặc Loa'); return; }
-  running = true; ui(); notice('');
+  running = true; micPinned = false; pcNeedsMic = false; ui(); notice('');
   try {
-    await initAudioContext(wantMic ? 'play-and-record' : 'playback');
+    // Luôn khởi động thuần 'playback' (KHÔNG mở getUserMedia ngay) để iPhone giữ 100% âm lượng media stereo gốc,
+    // không bị bật 'Âm lượng cuộc gọi'. Micro tự mở khi app trên PC cần thu âm (hoặc chạm nút Micro).
+    await initAudioContext('playback');
     await keepAwake();
-    if (wantMic) {
-      if (!(await openMic())) { stop(); return; }
+    if (wantMic && !wantSpk) {
+      if (!(await openMic(false))) { stop(); return; }
+      micPinned = true;
+      setText('micText', 'ok', 'Đang dùng');
+    } else {
+      setText('micText', wantMic ? 'wait' : '', wantMic ? 'Chờ app gọi' : 'Tắt');
     }
-    setText('micText', wantMic ? 'ok' : '', wantMic ? 'Đang dùng' : 'Tắt');
     setText('spkText', '', wantSpk ? 'Chờ âm thanh' : 'Tắt');
     connect();
   } catch (e) {
@@ -296,17 +315,45 @@ async function start() {
 }
 
 function stop() {
-  running = false; clearTimeout(retryTimer);
+  running = false; micPinned = false; pcNeedsMic = false; clearTimeout(retryTimer);
   const w = ws; ws = null; try { w && w.close(); } catch (e) {}
   closeMic();
   if (ctx) { ctx.close().catch(() => {}); ctx = null; }
   player = null;
   if (navigator.audioSession) { try { navigator.audioSession.type = 'playback'; navigator.audioSession.type = 'auto'; } catch (e) {} }
   if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+  notice('');
   ui();
 }
 
 /* ------------------------------------------------------------------ kết nối Wi-Fi */
+async function handleCmd(c) {
+  if (c.cmd !== 'mic') return;
+  pcNeedsMic = Boolean(c.on);
+  if (!running || !wantMic) return;
+  if (pcNeedsMic) {
+    if (!micActive) {
+      if (await openMic(true)) {
+        notice('');
+        setText('micText', 'ok', 'Đang dùng');
+      } else {
+        setText('micText', 'wait', 'Chạm Micro để bật');
+        notice('PC đang cần micro — chạm vào đây để bật micro');
+      }
+    }
+  } else if (!micPinned) {
+    notice('');
+    if (micActive) {
+      closeMic();
+      resetPlaybackSession();
+      if (ctx && ctx.state === 'running') {
+        try { await ctx.suspend(); await ctx.resume(); } catch (e) {}
+      }
+    }
+    setText('micText', 'wait', 'Chờ app gọi');
+  }
+}
+
 function connect() {
   if (!running) return;
   setText('connText', 'wait', 'Đang kết nối');
@@ -317,7 +364,10 @@ function connect() {
     setText('connText', 'ok', 'Đã kết nối');
   };
   sock.onmessage = (e) => {
-    if (typeof e.data === 'string') return;
+    if (typeof e.data === 'string') {
+      try { handleCmd(JSON.parse(e.data)); } catch (err) {}
+      return;
+    }
     if (!player) return;
     lastSpeakerData = Date.now();
     wake();
@@ -333,7 +383,7 @@ function connect() {
 }
 
 /* ------------------------------------------------------------------ micro gốc 100% */
-async function openMic() {
+async function openMic(auto) {
   if (micActive) return true;
   try {
     try {
@@ -353,9 +403,11 @@ async function openMic() {
       });
     }
   } catch (e) {
-    if (navigator.audioSession) { try { navigator.audioSession.type = wantSpk ? 'playback' : 'auto'; } catch (e2) {} }
-    setText('micText', 'error', 'Chưa cấp quyền micro');
-    if (!window.isSecureContext) notice('Hãy mở bằng link https trên máy tính');
+    resetPlaybackSession();
+    if (!auto) {
+      setText('micText', 'error', 'Chưa cấp quyền micro');
+      if (!window.isSecureContext) notice('Hãy mở bằng link https trên máy tính');
+    }
     return false;
   }
   if (navigator.audioSession) { try { navigator.audioSession.type = 'play-and-record'; } catch (e) {} }
@@ -409,6 +461,14 @@ document.addEventListener('visibilitychange', async () => {
 $('main').addEventListener('click', () => (running ? stop() : start()));
 $('micOn').addEventListener('click', () => toggleChip('micOn'));
 $('spkOn').addEventListener('click', () => toggleChip('spkOn'));
+$('notice').addEventListener('click', async () => {
+  if (running && pcNeedsMic && !micActive) {
+    if (await openMic(false)) {
+      notice('');
+      setText('micText', 'ok', 'Đang dùng');
+    }
+  }
+});
 
 if (!window.isSecureContext) notice('Hãy mở bằng link https trên máy tính');
 else if (!window.AudioWorkletNode) notice('Trình duyệt chưa hỗ trợ');
