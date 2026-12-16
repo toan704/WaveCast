@@ -36,7 +36,7 @@ import remote  # noqa: E402
 
 PHONE_PORT = 55580
 CONSOLE_PORT = 55581
-VERSION = "2.2"
+VERSION = "2.2.1"
 PKT_F32 = b"F32\x00"
 PKT_ADP = b"ADP\x00"
 

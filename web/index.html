@@ -282,8 +282,10 @@ const ICON_STOP = '<path d="M6 6h12v12H6z"/>';
 const IDLE_SUSPEND_MS = 30000; // không dùng micro và không có tiếng loa -> tạm nghỉ bộ xử lý âm thanh
 
 let running = false, ctx = null, ws = null, micStream = null, micNodes = null, player = null;
+let spkDest = null, spkAudio = null;
 let wakeLock = null, wantMic = true, wantSpk = true, micActive = false, activeFmt = 'f32';
 let lastSpeakerData = 0, retryTimer = 0, level = 0;
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
 function setText(id, cls, text) { const el = $(id); el.className = 'st' + (cls ? ' ' + cls : ''); el.textContent = text; }
 function notice(msg) { $('notice').hidden = !msg; $('noticeText').textContent = msg || ''; }
@@ -316,20 +318,54 @@ async function start() {
   if (!wantMic && !wantSpk) { Kit.toast('Hãy chọn Micro hoặc Loa'); return; }
   running = true; ui(); notice('');
   try {
-    if (navigator.audioSession) { try { navigator.audioSession.type = wantMic ? 'play-and-record' : 'playback'; } catch (e) {} }
+    // Khởi tạo AudioContext & thẻ <audio> ngay trong cú chạm (bắt buộc trên iOS Safari)
+    if (navigator.audioSession) { try { navigator.audioSession.type = wantMic ? 'auto' : 'playback'; } catch (e) {} }
     const AC = window.AudioContext || window.webkitAudioContext;
     try { ctx = new AC({ sampleRate: 48000, latencyHint: 'playback' }); }
     catch (e) { ctx = new AC({ latencyHint: 'playback' }); }
-    await ctx.resume();
-    await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' })));
-    if (wantSpk) {
-      player = new AudioWorkletNode(ctx, 'player', { numberOfInputs: 0, outputChannelCount: [2] });
-      player.connect(ctx.destination);
+    const resumeP = ctx.resume();
+    if (wantSpk && isIOS && typeof ctx.createMediaStreamDestination === 'function') {
+      // Định tuyến loa qua <audio playsinline> trên iOS để tránh WebKit Bug #230902 phát nhỏ ra loa trong khi mở micro.
+      spkDest = ctx.createMediaStreamDestination();
+      spkAudio = document.createElement('audio');
+      spkAudio.setAttribute('playsinline', '');
+      spkAudio.setAttribute('webkit-playsinline', '');
+      spkAudio.playsInline = true;
+      spkAudio.autoplay = true;
+      spkAudio.srcObject = spkDest.stream;
+      document.body.appendChild(spkAudio);
+      spkAudio.play().catch(() => {});
     }
+    await resumeP;
+    await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' })));
     await keepAwake();
     if (wantMic) {
       // Mở micro ngay trong thao tác chạm và giữ liên tục (tránh iOS/Android chặn mở lại khi tắt màn hình).
       if (!(await openMic())) { stop(); return; }
+    }
+    // Đặt lại audioSession SAU getUserMedia để ép iOS chọn loa ngoài thay vì loa trong (earpiece).
+    if (navigator.audioSession) { try { navigator.audioSession.type = wantMic ? 'play-and-record' : 'playback'; } catch (e) {} }
+    if (wantSpk) {
+      player = new AudioWorkletNode(ctx, 'player', { numberOfInputs: 0, outputChannelCount: [2] });
+      if (spkDest && spkAudio) {
+        player.connect(spkDest);
+        try {
+          if (wantMic) {
+            // Re-bind srcObject + suspend/resume kick buộc WebKit chuyển tuyến ra loa ngoài sau khi mở micro.
+            spkAudio.pause();
+            spkAudio.srcObject = null;
+            spkAudio.srcObject = spkDest.stream;
+            await ctx.suspend();
+            await ctx.resume();
+          }
+          await spkAudio.play();
+        } catch (e) {
+          player.disconnect();
+          player.connect(ctx.destination);
+        }
+      } else {
+        player.connect(ctx.destination);
+      }
     }
     setText('micText', wantMic ? 'ok' : '', wantMic ? 'Đang dùng' : 'Tắt');
     setText('spkText', '', wantSpk ? 'Chờ âm thanh' : 'Tắt');
@@ -344,6 +380,8 @@ function stop() {
   running = false; clearTimeout(retryTimer);
   const w = ws; ws = null; try { w && w.close(); } catch (e) {}
   closeMic();
+  if (spkAudio) { try { spkAudio.pause(); spkAudio.srcObject = null; spkAudio.remove(); } catch (e) {} spkAudio = null; }
+  spkDest = null;
   if (ctx) { ctx.close().catch(() => {}); ctx = null; }
   player = null;
   if (navigator.audioSession) { try { navigator.audioSession.type = 'playback'; navigator.audioSession.type = 'auto'; } catch (e) {} }
@@ -396,7 +434,6 @@ async function onCommand(c) {
 /* ------------------------------------------------------------------ micro theo nhu cầu */
 async function openMic() {
   if (micActive) return true;
-  if (navigator.audioSession) { try { navigator.audioSession.type = 'play-and-record'; } catch (e) {} }
   try {
     // Thu micro nguyên bản (tắt toàn bộ bộ xử lý thoại) để giữ chất lượng gốc 100%
     // và tránh trình duyệt di động chuyển sang chế độ gọi điện phát nhỏ ra loa trong.
@@ -422,6 +459,7 @@ async function openMic() {
     if (!window.isSecureContext) notice('Hãy mở bằng link https trên máy tính');
     return false;
   }
+  if (navigator.audioSession) { try { navigator.audioSession.type = 'play-and-record'; } catch (e) {} }
   if (ctx && ctx.state !== 'running') { try { await ctx.resume(); } catch (e) {} }
   const src = ctx.createMediaStreamSource(micStream);
   const node = new AudioWorkletNode(ctx, 'capture', { processorOptions: { size: Math.round(ctx.sampleRate / 50), mode: activeFmt }, outputChannelCount: [1] });
@@ -461,7 +499,10 @@ setInterval(() => {
   level *= 0.8;
 }, 500);
 
-function wake() { if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {}); }
+function wake() {
+  if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
+  if (spkAudio && spkAudio.paused && spkDest) spkAudio.play().catch(() => {});
+}
 
 ['touchstart', 'mousedown', 'keydown'].forEach((ev) => document.addEventListener(ev, () => { if (running) { wake(); if (ctx && $('noticeText').textContent.startsWith('Chạm để bật micro')) notice(''); } }, { passive: true }));
 
