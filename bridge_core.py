@@ -33,7 +33,7 @@ import remote  # noqa: E402
 
 PHONE_PORT = 55580
 CONSOLE_PORT = 55581
-VERSION = "2.3.2"
+VERSION = "2.3.3"
 PKT_F32 = b"F32\x00"
 
 
@@ -763,7 +763,9 @@ class PhoneSession:
                         c = json.loads(msg.data)
                     except Exception:  # noqa: BLE001
                         c = {}
-                    if c.get("cmd") == "mic_state":
+                    if c.get("cmd") == "log" and c.get("msg"):
+                        self.bridge.log(f"{self.device}: {str(c.get('msg'))[:160]}")
+                    elif c.get("cmd") == "mic_state":
                         on = bool(c.get("on"))
                         self.want_mic = on
                         if not on:

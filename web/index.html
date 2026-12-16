@@ -201,8 +201,14 @@ const workletUrl = URL.createObjectURL(new Blob([WORKLET], { type: 'application/
 
 let running = false, ctx = null, ws = null, micStream = null, micNodes = null, player = null;
 let wakeLock = null, wantMic = true, wantSpk = true, micActive = false;
-let micPinned = false, pcNeedsMic = false;
+let micPinned = false, pcNeedsMic = false, pendingLog = '';
 let lastSpeakerData = 0, retryTimer = 0, level = 0;
+
+function sendLog(msg) {
+  if (!msg) return;
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ cmd: 'log', msg }));
+  else pendingLog = msg;
+}
 
 function setText(id, cls, text) { const el = $(id); el.className = 'st' + (cls ? ' ' + cls : ''); el.textContent = text; }
 function notice(msg) { $('notice').hidden = !msg; $('noticeText').textContent = msg || ''; }
@@ -228,9 +234,16 @@ function ui() {
 function resetPlaybackSession() {
   if (navigator.audioSession) {
     try {
+      navigator.audioSession.type = 'playback';
       navigator.audioSession.type = 'auto';
       navigator.audioSession.type = 'playback';
     } catch (e) {}
+  }
+}
+
+function enterRecordSession() {
+  if (navigator.audioSession) {
+    try { navigator.audioSession.type = 'play-and-record'; } catch (e) {}
   }
 }
 
@@ -290,15 +303,18 @@ async function toggleChip(id) {
 }
 
 async function warmMicPermission() {
-  // Xin quyền micro 1 lần ngay trong cử chỉ chạm 'Bắt đầu' (bắt buộc trên iOS Safari),
-  // rồi dừng track ngay lập tức và trả AudioSession về thuần 'playback' để giữ 100% loa ngoài Media!
+  // BẮT BUỘC chuyển sang 'play-and-record' TRƯỚC khi gọi getUserMedia trên iOS Safari
+  // (nếu đang ở 'playback' iOS sẽ từ chối getUserMedia với NotAllowedError!).
+  // Ngay sau khi được cấp quyền, dừng track tức thì và trả về thuần 'playback' để giữ 100% loa ngoài Media.
   try {
+    enterRecordSession();
     const s = await navigator.mediaDevices.getUserMedia({ audio: true });
     s.getTracks().forEach((t) => t.stop());
     resetPlaybackSession();
     return true;
   } catch (e) {
     resetPlaybackSession();
+    sendLog('Không xin được quyền micro: ' + (e && e.name ? e.name + ' - ' + (e.message || '') : String(e)));
     return false;
   }
 }
@@ -392,6 +408,7 @@ function connect() {
   sock.binaryType = 'arraybuffer';
   sock.onopen = () => {
     sock.send(JSON.stringify({ mic: wantMic, speaker: wantSpk, rate: ctx.sampleRate, device: deviceName() }));
+    if (pendingLog) { sock.send(JSON.stringify({ cmd: 'log', msg: pendingLog })); pendingLog = ''; }
     setText('connText', 'ok', 'Đã kết nối');
   };
   sock.onmessage = (e) => {
@@ -416,6 +433,9 @@ function connect() {
 /* ------------------------------------------------------------------ micro gốc 100% */
 async function openMic(auto) {
   if (micActive) return true;
+  // BẮT BUỘC đặt 'play-and-record' TRƯỚC khi gọi getUserMedia trên iOS Safari,
+  // nếu để 'playback' iOS sẽ chặn getUserMedia với NotAllowedError!
+  enterRecordSession();
   try {
     try {
       micStream = await navigator.mediaDevices.getUserMedia({
@@ -435,13 +455,14 @@ async function openMic(auto) {
     }
   } catch (e) {
     resetPlaybackSession();
+    sendLog('Mở micro thất bại (' + (auto ? 'auto' : 'tap') + '): ' + (e && e.name ? e.name + ' - ' + (e.message || '') : String(e)));
     if (!auto) {
       setText('micText', 'error', 'Chưa cấp quyền micro');
       if (!window.isSecureContext) notice('Hãy mở bằng link https trên máy tính');
     }
     return false;
   }
-  if (navigator.audioSession) { try { navigator.audioSession.type = 'play-and-record'; } catch (e) {} }
+  enterRecordSession();
   if (ctx && ctx.state !== 'running') { try { await ctx.resume(); } catch (e) {} }
   const src = ctx.createMediaStreamSource(micStream);
   const node = new AudioWorkletNode(ctx, 'capture', { processorOptions: { size: Math.round(ctx.sampleRate / 50) }, outputChannelCount: [1] });
