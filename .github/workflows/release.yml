@@ -141,6 +141,7 @@ jobs:
           gh release create "${TAG}" \
             release-files/PhoneAudioBridge.exe \
             release-files/WaveCast-Android.apk \
+            --repo "${{ github.repository }}" \
             --title "WaveCast ${TAG} (Windows + Android APK)" \
             --notes-file release-notes.md \
             --latest
