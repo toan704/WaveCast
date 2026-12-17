@@ -196,13 +196,52 @@ const $ = (id) => document.getElementById(id);
 const wsURL = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws';
 const ICON_PLAY = '<path d="M8 5v14l11-7z"/>';
 const ICON_STOP = '<path d="M6 6h12v12H6z"/>';
-const IDLE_SUSPEND_MS = 30000;
+const PREFS_KEY = 'pab_prefs_v1';
 const workletUrl = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
 
+function makeSilentWavUrl() {
+  const sr = 8000, samples = sr, dataSize = samples * 2;
+  const buf = new ArrayBuffer(44 + dataSize);
+  const v = new DataView(buf);
+  const s = (off, str) => { for (let i = 0; i < str.length; i++) v.setUint8(off + i, str.charCodeAt(i)); };
+  s(0, 'RIFF'); v.setUint32(4, 36 + dataSize, true); s(8, 'WAVE');
+  s(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  s(36, 'data'); v.setUint32(40, dataSize, true);
+  return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+}
+const silentWavUrl = makeSilentWavUrl();
+
 let running = false, ctx = null, ws = null, micStream = null, micNodes = null, player = null;
-let wakeLock = null, wantMic = true, wantSpk = true, micActive = false;
-let micPinned = false, pcNeedsMic = false, pendingLog = '';
-let lastSpeakerData = 0, retryTimer = 0, level = 0;
+let keepAliveEl = null, wakeLock = null, wantMic = true, wantSpk = true, micActive = false;
+let pendingLog = '', lastSpeakerData = 0, retryTimer = 0, level = 0, recoveringMic = false;
+
+function savePrefs(isRunning) {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify({
+      mic: isOn('micOn'),
+      speaker: isOn('spkOn'),
+      running: Boolean(isRunning)
+    }));
+  } catch (e) {}
+}
+
+function loadPrefs() {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (!raw) return null;
+    const p = JSON.parse(raw);
+    if (typeof p.mic === 'boolean') {
+      $('micOn').classList.toggle('selected', p.mic);
+      $('micOn').setAttribute('aria-pressed', p.mic);
+    }
+    if (typeof p.speaker === 'boolean') {
+      $('spkOn').classList.toggle('selected', p.speaker);
+      $('spkOn').setAttribute('aria-pressed', p.speaker);
+    }
+    return p;
+  } catch (e) { return null; }
+}
 
 function sendLog(msg) {
   if (!msg) return;
@@ -247,18 +286,38 @@ function enterRecordSession() {
   }
 }
 
+function startKeepAlive() {
+  if (!keepAliveEl) {
+    keepAliveEl = new Audio(silentWavUrl);
+    keepAliveEl.loop = true;
+    keepAliveEl.playsInline = true;
+    keepAliveEl.setAttribute('playsinline', '');
+    keepAliveEl.volume = 0.01;
+  }
+  keepAliveEl.play().catch(() => {});
+}
+
+function stopKeepAlive() {
+  if (keepAliveEl) { try { keepAliveEl.pause(); keepAliveEl.currentTime = 0; } catch (e) {} }
+}
+
 async function initAudioContext(sessionType) {
   const oldCtx = ctx;
   ctx = null; player = null;
   const closeP = oldCtx ? oldCtx.close().catch(() => {}) : Promise.resolve();
   if (sessionType === 'playback') resetPlaybackSession();
-  else if (navigator.audioSession) { try { navigator.audioSession.type = sessionType; } catch (e) {} }
+  else enterRecordSession();
   const AC = window.AudioContext || window.webkitAudioContext;
   let newCtx;
   try { newCtx = new AC({ sampleRate: 48000, latencyHint: 'playback' }); }
   catch (e) { newCtx = new AC({ latencyHint: 'playback' }); }
   ctx = newCtx;
-  const resumeP = newCtx.resume();
+  newCtx.onstatechange = () => {
+    if (running && ctx === newCtx && (newCtx.state === 'suspended' || newCtx.state === 'interrupted')) {
+      newCtx.resume().catch(() => {});
+    }
+  };
+  const resumeP = newCtx.resume().catch(() => {});
   await closeP;
   await resumeP;
   if (ctx !== newCtx || !running) return;
@@ -278,144 +337,97 @@ async function toggleChip(id) {
     if (micActive) {
       if (!wantSpk) { Kit.toast('Hãy giữ ít nhất Micro hoặc Loa'); return; }
       closeMic();
-      micPinned = false; wantMic = false;
+      wantMic = false;
       b.classList.remove('selected'); b.setAttribute('aria-pressed', false);
+      savePrefs(true);
       notice('');
       setText('micText', '', 'Tắt');
       if (ws && ws.readyState === 1) ws.send(JSON.stringify({ cmd: 'mic_state', on: false }));
-      // Khởi tạo lại AudioContext thuần 'playback' ngay trong cử chỉ chạm để iPhone thoát hẳn chế độ cuộc gọi.
+      // Khởi tạo lại AudioContext thuần 'playback' ngay trong cử chỉ chạm để iPhone trả loa ngoài Media 100%.
       await initAudioContext('playback');
     } else {
       b.classList.add('selected'); b.setAttribute('aria-pressed', true);
       wantMic = true;
       if (await openMic(false)) {
-        micPinned = !pcNeedsMic;
+        savePrefs(true);
         notice('');
         setText('micText', 'ok', 'Đang dùng');
         if (ws && ws.readyState === 1) ws.send(JSON.stringify({ cmd: 'mic_state', on: true }));
       } else {
         b.classList.remove('selected'); b.setAttribute('aria-pressed', false); wantMic = false;
+        savePrefs(true);
       }
     }
     return;
   }
-  const b = $(id); b.classList.toggle('selected'); b.setAttribute('aria-pressed', b.classList.contains('selected')); ui();
-}
-
-async function warmMicPermission() {
-  // BẮT BUỘC chuyển sang 'play-and-record' TRƯỚC khi gọi getUserMedia trên iOS Safari
-  // (nếu đang ở 'playback' iOS sẽ từ chối getUserMedia với NotAllowedError!).
-  // Ngay sau khi được cấp quyền, dừng track tức thì và trả về thuần 'playback' để giữ 100% loa ngoài Media.
-  try {
-    enterRecordSession();
-    const s = await navigator.mediaDevices.getUserMedia({ audio: true });
-    s.getTracks().forEach((t) => t.stop());
-    resetPlaybackSession();
-    return true;
-  } catch (e) {
-    resetPlaybackSession();
-    sendLog('Không xin được quyền micro: ' + (e && e.name ? e.name + ' - ' + (e.message || '') : String(e)));
-    return false;
-  }
+  const b = $(id);
+  b.classList.toggle('selected');
+  b.setAttribute('aria-pressed', b.classList.contains('selected'));
+  savePrefs(false);
+  ui();
 }
 
 /* ------------------------------------------------------------------ bắt đầu / dừng */
-async function start() {
+async function start(autoRestore) {
   wantMic = isOn('micOn'); wantSpk = isOn('spkOn');
-  if (!wantMic && !wantSpk) { Kit.toast('Hãy chọn Micro hoặc Loa'); return; }
-  running = true; micPinned = false; pcNeedsMic = false; ui(); notice('');
+  if (!wantMic && !wantSpk) { if (!autoRestore) Kit.toast('Hãy chọn Micro hoặc Loa'); return; }
+  running = true; ui(); notice('');
   try {
-    if (wantMic && wantSpk) {
-      // Xin quyền micro 1 lần rồi nhả ngay trước khi khởi tạo AudioContext thuần 'playback'
-      const granted = await warmMicPermission();
-      if (!running) return;
-      if (!granted) {
+    startKeepAlive();
+    await initAudioContext(wantMic ? 'play-and-record' : 'playback');
+    if (!running) return;
+    await keepAwake();
+    if (wantMic) {
+      // Mở micro 1 lần duy nhất và giữ chạy liên tục suốt phiên — KHÔNG bao giờ tự tắt khi rảnh!
+      if (!(await openMic(Boolean(autoRestore)))) {
+        if (autoRestore) { stop(true); return; }
+        if (!wantSpk) { stop(false); return; }
         wantMic = false;
         $('micOn').classList.remove('selected');
         $('micOn').setAttribute('aria-pressed', false);
+        await initAudioContext('playback');
         Kit.toast('Chưa cấp quyền micro — vẫn phát Loa bình thường');
       }
     }
-    await initAudioContext('playback');
     if (!running) return;
-    await keepAwake();
-    if (wantMic && !wantSpk) {
-      if (!(await openMic(false))) { stop(); return; }
-      micPinned = true;
-      setText('micText', 'ok', 'Đang dùng');
-    } else {
-      setText('micText', wantMic ? 'wait' : '', wantMic ? 'Chờ app gọi' : 'Tắt');
-      // Nhắc lại session 'playback' sau 150ms phòng trường hợp iOS mediaserverd vừa đóng track warm-up
-      setTimeout(() => { if (running && !micActive) resetPlaybackSession(); }, 150);
-    }
+    setText('micText', wantMic ? 'ok' : '', wantMic ? 'Đang dùng' : 'Tắt');
     setText('spkText', '', wantSpk ? 'Chờ âm thanh' : 'Tắt');
+    savePrefs(true);
     connect();
   } catch (e) {
-    Kit.toast('Trình duyệt chưa hỗ trợ');
-    stop();
+    if (!autoRestore) Kit.toast('Trình duyệt chưa hỗ trợ');
+    stop(Boolean(autoRestore));
   }
 }
 
-function stop() {
-  running = false; micPinned = false; pcNeedsMic = false; clearTimeout(retryTimer);
+function stop(keepAutoFlag) {
+  running = false; clearTimeout(retryTimer);
   const w = ws; ws = null; try { w && w.close(); } catch (e) {}
   closeMic();
+  stopKeepAlive();
   if (ctx) { ctx.close().catch(() => {}); ctx = null; }
   player = null;
   if (navigator.audioSession) { try { navigator.audioSession.type = 'playback'; navigator.audioSession.type = 'auto'; } catch (e) {} }
   if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+  if (!keepAutoFlag) savePrefs(false);
   notice('');
   ui();
 }
 
 /* ------------------------------------------------------------------ kết nối Wi-Fi */
-async function handleCmd(c) {
-  if (c.cmd !== 'mic') return;
-  pcNeedsMic = Boolean(c.on);
-  if (!running || !wantMic) return;
-  if (pcNeedsMic) {
-    if (!micActive) {
-      if (await openMic(true)) {
-        notice('');
-        setText('micText', 'ok', 'Đang dùng');
-      } else {
-        setText('micText', 'wait', 'Chạm Micro để bật');
-        notice('PC đang cần micro — chạm vào đây để bật micro');
-      }
-    }
-  } else if (!micPinned) {
-    notice('');
-    if (micActive) {
-      closeMic();
-      resetPlaybackSession();
-      if (ctx && ctx.state === 'running') {
-        try {
-          await ctx.suspend();
-          await new Promise((r) => setTimeout(r, 80));
-          resetPlaybackSession();
-          if (ctx && running) await ctx.resume();
-        } catch (e) {}
-      }
-    }
-    setText('micText', 'wait', 'Chờ app gọi');
-  }
-}
-
 function connect() {
   if (!running) return;
+  clearTimeout(retryTimer);
   setText('connText', 'wait', 'Đang kết nối');
   const sock = new WebSocket(wsURL);
   sock.binaryType = 'arraybuffer';
   sock.onopen = () => {
-    sock.send(JSON.stringify({ mic: wantMic, speaker: wantSpk, rate: ctx.sampleRate, device: deviceName() }));
+    sock.send(JSON.stringify({ mic: wantMic, speaker: wantSpk, rate: ctx ? ctx.sampleRate : 48000, device: deviceName() }));
     if (pendingLog) { sock.send(JSON.stringify({ cmd: 'log', msg: pendingLog })); pendingLog = ''; }
     setText('connText', 'ok', 'Đã kết nối');
   };
   sock.onmessage = (e) => {
-    if (typeof e.data === 'string') {
-      try { handleCmd(JSON.parse(e.data)); } catch (err) {}
-      return;
-    }
+    if (typeof e.data === 'string') return;
     if (!player) return;
     lastSpeakerData = Date.now();
     wake();
@@ -425,16 +437,32 @@ function connect() {
   sock.onclose = () => {
     if (!running || ws !== sock) return;
     setText('connText', 'error', 'Đang kết nối lại');
-    retryTimer = setTimeout(connect, 2000);
+    retryTimer = setTimeout(connect, 1000);
   };
   ws = sock;
 }
 
-/* ------------------------------------------------------------------ micro gốc 100% */
-async function openMic(auto) {
-  if (micActive) return true;
-  // BẮT BUỘC đặt 'play-and-record' TRƯỚC khi gọi getUserMedia trên iOS Safari,
-  // nếu để 'playback' iOS sẽ chặn getUserMedia với NotAllowedError!
+/* ------------------------------------------------------------------ micro gốc 100% liên tục */
+function attachMicNodes() {
+  if (!ctx || !micStream) return;
+  if (micNodes) { try { micNodes.src.disconnect(); micNodes.node.disconnect(); micNodes.silent.disconnect(); } catch (e) {} micNodes = null; }
+  const src = ctx.createMediaStreamSource(micStream);
+  const node = new AudioWorkletNode(ctx, 'capture', { processorOptions: { size: Math.round(ctx.sampleRate / 50) }, outputChannelCount: [1] });
+  const silent = ctx.createGain(); silent.gain.value = 0;
+  src.connect(node).connect(silent).connect(ctx.destination);
+  node.port.onmessage = (e) => sendMic(e.data);
+  micNodes = { src, node, silent };
+}
+
+function micAlive() {
+  if (!micStream) return false;
+  const tracks = micStream.getAudioTracks();
+  return tracks.length > 0 && tracks[0].readyState === 'live';
+}
+
+async function openMic(silentFail) {
+  if (micActive && micAlive()) return true;
+  closeMic();
   enterRecordSession();
   try {
     try {
@@ -455,8 +483,8 @@ async function openMic(auto) {
     }
   } catch (e) {
     resetPlaybackSession();
-    sendLog('Mở micro thất bại (' + (auto ? 'auto' : 'tap') + '): ' + (e && e.name ? e.name + ' - ' + (e.message || '') : String(e)));
-    if (!auto) {
+    sendLog('Mở micro thất bại (' + (silentFail ? 'auto' : 'tap') + '): ' + (e && e.name ? e.name + ' - ' + (e.message || '') : String(e)));
+    if (!silentFail) {
       setText('micText', 'error', 'Chưa cấp quyền micro');
       if (!window.isSecureContext) notice('Hãy mở bằng link https trên máy tính');
     }
@@ -464,20 +492,41 @@ async function openMic(auto) {
   }
   enterRecordSession();
   if (ctx && ctx.state !== 'running') { try { await ctx.resume(); } catch (e) {} }
-  const src = ctx.createMediaStreamSource(micStream);
-  const node = new AudioWorkletNode(ctx, 'capture', { processorOptions: { size: Math.round(ctx.sampleRate / 50) }, outputChannelCount: [1] });
-  const silent = ctx.createGain(); silent.gain.value = 0;
-  src.connect(node).connect(silent).connect(ctx.destination);
-  node.port.onmessage = (e) => sendMic(e.data);
-  micNodes = { src, node, silent };
+  const track = micStream.getAudioTracks()[0];
+  if (track) {
+    track.onended = () => {
+      if (running && wantMic) {
+        micActive = false;
+        setText('micText', 'wait', 'Đang khôi phục');
+        if (document.visibilityState === 'visible') recoverMic();
+      }
+    };
+  }
+  attachMicNodes();
   micActive = true;
   return true;
+}
+
+async function recoverMic() {
+  if (!running || !wantMic || recoveringMic || (micActive && micAlive())) return;
+  recoveringMic = true;
+  try {
+    if (await openMic(true)) {
+      setText('micText', 'ok', 'Đang dùng');
+      notice('');
+    }
+  } finally {
+    recoveringMic = false;
+  }
 }
 
 function closeMic() {
   micActive = false;
   if (micNodes) { try { micNodes.src.disconnect(); micNodes.node.disconnect(); micNodes.silent.disconnect(); } catch (e) {} micNodes = null; }
-  if (micStream) { micStream.getTracks().forEach((t) => t.stop()); micStream = null; }
+  if (micStream) {
+    micStream.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+    micStream = null;
+  }
 }
 
 function sendMic(frame) {
@@ -485,46 +534,56 @@ function sendMic(frame) {
   if (ws && ws.readyState === 1 && ws.bufferedAmount < 131072) ws.send(frame.pcm);
 }
 
-/* ------------------------------------------------------------------ giữ ổn định */
+/* ------------------------------------------------------------------ giữ ổn định kể cả tắt màn hình */
 async function keepAwake() {
   if (navigator.wakeLock && !wakeLock) { try { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } catch (e) {} }
 }
 
 setInterval(() => {
   if (!running || !ctx) return;
-  const idle = !micActive && Date.now() - lastSpeakerData > IDLE_SUSPEND_MS;
-  if (idle && ctx.state === 'running') ctx.suspend().catch(() => {});
-  if (micActive) setText('micText', 'ok', level > 0.05 ? 'Đang thu tiếng' : 'Đang dùng');
+  if (ctx.state === 'suspended' || ctx.state === 'interrupted') ctx.resume().catch(() => {});
+  if (wantMic) {
+    if (micActive && micAlive()) setText('micText', 'ok', level > 0.05 ? 'Đang thu tiếng' : 'Đang dùng');
+    else if (document.visibilityState === 'visible') recoverMic();
+  }
   if (wantSpk && Date.now() - lastSpeakerData > 1500 && $('spkText').textContent === 'Đang phát') setText('spkText', '', 'Chờ âm thanh');
   level *= 0.8;
 }, 500);
 
-function wake() { if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {}); }
+function wake() {
+  if (ctx && (ctx.state === 'suspended' || ctx.state === 'interrupted')) ctx.resume().catch(() => {});
+  if (running && keepAliveEl && keepAliveEl.paused) keepAliveEl.play().catch(() => {});
+}
 
-['touchstart', 'mousedown', 'keydown'].forEach((ev) => document.addEventListener(ev, () => { if (running) wake(); }, { passive: true }));
+['touchstart', 'mousedown', 'keydown'].forEach((ev) => document.addEventListener(ev, () => {
+  if (!running) return;
+  wake();
+  if (wantMic && (!micActive || !micAlive())) recoverMic();
+}, { passive: true }));
 
-document.addEventListener('visibilitychange', async () => {
-  if (document.visibilityState === 'visible' && running) {
-    await keepAwake(); wake();
-    if (!ws || ws.readyState > 1) { clearTimeout(retryTimer); connect(); }
-  }
-});
+async function onForeground() {
+  if (!running) return;
+  await keepAwake();
+  wake();
+  if (wantMic && (!micActive || !micAlive())) await recoverMic();
+  if (!ws || ws.readyState > 1) { clearTimeout(retryTimer); connect(); }
+}
 
-$('main').addEventListener('click', () => (running ? stop() : start()));
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') onForeground(); });
+window.addEventListener('pageshow', () => { onForeground(); });
+window.addEventListener('online', () => { if (running && (!ws || ws.readyState > 1)) { clearTimeout(retryTimer); connect(); } });
+
+$('main').addEventListener('click', () => (running ? stop(false) : start(false)));
 $('micOn').addEventListener('click', () => toggleChip('micOn'));
 $('spkOn').addEventListener('click', () => toggleChip('spkOn'));
-$('notice').addEventListener('click', async () => {
-  if (running && pcNeedsMic && !micActive) {
-    if (await openMic(false)) {
-      notice('');
-      setText('micText', 'ok', 'Đang dùng');
-    }
-  }
-});
 
+const saved = loadPrefs();
 if (!window.isSecureContext) notice('Hãy mở bằng link https trên máy tính');
 else if (!window.AudioWorkletNode) notice('Trình duyệt chưa hỗ trợ');
 ui();
+if (saved && saved.running && window.isSecureContext && window.AudioWorkletNode) {
+  start(true);
+}
 </script>
 </body>
 </html>

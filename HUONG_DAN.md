@@ -23,11 +23,11 @@ Biến điện thoại (iPhone hoặc Android) thành micro và loa không dây 
 - **IP công khai**: mở cổng 55580 (TCP) trên router về máy này.
 - Không có mã bảo vệ: ai có link đều dùng được micro và loa. Tắt Internet khi không dùng.
 
-## Tiết kiệm pin
-- Micro trên điện thoại chỉ bật khi có ứng dụng trên máy tính đang dùng micro ảo, và tự tắt sau 8 giây không ai dùng.
-- Loa chỉ nhận dữ liệu khi máy tính đang phát tiếng.
-- Khi bạn im lặng, điện thoại không gửi dữ liệu micro.
-- Có thể tắt "Micro theo nhu cầu" trong tab Cài đặt nếu muốn micro luôn mở.
+## Dùng liên tục & tránh iPhone hỏi lại quyền Micro khi F5
+- Khi bấm **Bắt đầu**, micro luôn mở liên tục suốt phiên (không tự ngắt khi rảnh) và trạng thái được nhớ sẵn để khi F5 tải lại trang sẽ tự kết nối lại.
+- Trên **iPhone Safari**, để F5 hoặc mở lại trang **không bao giờ bị hỏi lại quyền Micro**, làm 1 lần duy nhất: chạm biểu tượng bên trái thanh địa chỉ (`AA` / cài đặt trang) → **Cài đặt trang web** → **Micro** → chọn **Cho phép** → tải lại trang.
+- Mở trực tiếp trong **Safari** (không dùng shortcut ngoài Màn hình chính) để iOS ghi nhớ quyền ổn định nhất.
+- Khi chỉ nghe nhạc/xem phim bằng loa ngoài iPhone mà không cần nói, chạm tắt nút **Micro** trên màn hình để iPhone chạy 100% chế độ loa ngoài Media Stereo gốc.
 
 ## Xử lý sự cố
 - **Bảng điều khiển báo chưa cài VB-Cable**: cài theo bước 1 rồi khởi động lại máy.

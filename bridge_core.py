@@ -33,7 +33,7 @@ import remote  # noqa: E402
 
 PHONE_PORT = 55580
 CONSOLE_PORT = 55581
-VERSION = "2.3.3"
+VERSION = "2.4"
 PKT_F32 = b"F32\x00"
 
 
@@ -673,7 +673,6 @@ class PhoneSession:
         self.want_mic, self.want_spk, self.device = want_mic, want_spk, device
         self.sink = None
         self.done = threading.Event()
-        self._mic_on = False
 
     def close(self):
         self.done.set()
@@ -687,51 +686,6 @@ class PhoneSession:
             except Exception:  # noqa: BLE001
                 pass
 
-    def _mic_watcher(self, loop):
-        """Theo dõi Windows xem có app nào (Meet/Zalo/Discord...) đang thu từ CABLE Output hay không.
-
-        Khi PC không có app nào dùng micro: giữ micro điện thoại ở chế độ chờ để iPhone luôn ở
-        chế độ phát media thuần (không bị hiện 'Âm lượng cuộc gọi' và không bị nhỏ loa).
-        """
-        com_init()
-        watcher = CaptureWatcher()
-        last_sent = None
-        idle_since = None
-        HOLD_OFF = 1.5
-        while not self.done.is_set() and not self.ws.closed:
-            if not self.want_mic:
-                last_sent = None
-                idle_since = None
-                self.done.wait(0.35)
-                continue
-            used = watcher.in_use()
-            if used is None:
-                # Không dò được VB-Cable: giữ nguyên trạng thái chờ, người dùng vẫn có thể bật tay
-                desired = False
-            elif used:
-                idle_since = None
-                desired = True
-            else:
-                if last_sent is True:
-                    if idle_since is None:
-                        idle_since = time.monotonic()
-                    desired = (time.monotonic() - idle_since) < HOLD_OFF
-                else:
-                    desired = False
-            if desired != last_sent:
-                last_sent = desired
-                self._mic_on = desired
-                if not desired:
-                    self.bridge.mic_level = 0.0
-                    if self.sink is None or not self.sink.missing_device:
-                        self.bridge.set_status("mic", "wait", "Chờ app gọi")
-                else:
-                    if self.sink is None or not self.sink.missing_device:
-                        self.bridge.set_status("mic", "ok", "Đang dùng")
-                    self.bridge.log("Phát hiện app PC dùng micro — đã bật micro điện thoại")
-                loop.call_soon_threadsafe(asyncio.ensure_future, self.send_cmd(cmd="mic", on=desired))
-            self.done.wait(0.35)
-
     async def run(self):
         from aiohttp import web
         tasks = []
@@ -739,10 +693,9 @@ class PhoneSession:
         if self.want_mic:
             self.sink = MicSink(self.bridge, self.rate)
             if not self.sink.missing_device:
-                self.bridge.set_status("mic", "wait", "Chờ app gọi")
+                self.bridge.set_status("mic", "ok", "Đang dùng")
         else:
             self.bridge.set_status("mic", "idle", "Tắt")
-        threading.Thread(target=self._mic_watcher, args=(loop,), daemon=True).start()
         if self.want_spk:
             spk_q = asyncio.Queue(maxsize=12)
             tasks.append(asyncio.ensure_future(self._speaker_sender(spk_q)))
@@ -769,7 +722,6 @@ class PhoneSession:
                         on = bool(c.get("on"))
                         self.want_mic = on
                         if not on:
-                            self._mic_on = False
                             self.bridge.set_status("mic", "idle", "Tắt")
                             self.bridge.mic_level = 0.0
                         else:
