@@ -214,6 +214,7 @@ const silentWavUrl = makeSilentWavUrl();
 
 let running = false, ctx = null, ws = null, micStream = null, micNodes = null, player = null;
 let keepAliveEl = null, wakeLock = null, wantMic = true, wantSpk = true, micActive = false;
+let micPinned = false, pcNeedsMic = false;
 let pendingLog = '', lastSpeakerData = 0, retryTimer = 0, level = 0, recoveringMic = false;
 
 function savePrefs(isRunning) {
@@ -330,6 +331,32 @@ async function initAudioContext(sessionType) {
   }
 }
 
+async function micPermissionState() {
+  try {
+    if (navigator.permissions && navigator.permissions.query) {
+      const r = await navigator.permissions.query({ name: 'microphone' });
+      return r.state; // 'granted' | 'prompt' | 'denied'
+    }
+  } catch (e) {}
+  return 'unknown';
+}
+
+async function warmMicPermission() {
+  // Chỉ gọi khi chưa chắc quyền đã 'granted': xin quyền 1 lần rồi nhả track ngay lập tức về 'playback'
+  // để loa ngoài iPhone luôn 100% âm lượng Media chuẩn.
+  try {
+    enterRecordSession();
+    const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+    s.getTracks().forEach((t) => t.stop());
+    resetPlaybackSession();
+    return true;
+  } catch (e) {
+    resetPlaybackSession();
+    sendLog('Không xin được quyền micro: ' + (e && e.name ? e.name + ' - ' + (e.message || '') : String(e)));
+    return false;
+  }
+}
+
 async function toggleChip(id) {
   if (running) {
     if (id !== 'micOn') return;
@@ -337,7 +364,7 @@ async function toggleChip(id) {
     if (micActive) {
       if (!wantSpk) { Kit.toast('Hãy giữ ít nhất Micro hoặc Loa'); return; }
       closeMic();
-      wantMic = false;
+      micPinned = false; wantMic = false;
       b.classList.remove('selected'); b.setAttribute('aria-pressed', false);
       savePrefs(true);
       notice('');
@@ -349,6 +376,7 @@ async function toggleChip(id) {
       b.classList.add('selected'); b.setAttribute('aria-pressed', true);
       wantMic = true;
       if (await openMic(false)) {
+        micPinned = !pcNeedsMic;
         savePrefs(true);
         notice('');
         setText('micText', 'ok', 'Đang dùng');
@@ -371,26 +399,35 @@ async function toggleChip(id) {
 async function start(autoRestore) {
   wantMic = isOn('micOn'); wantSpk = isOn('spkOn');
   if (!wantMic && !wantSpk) { if (!autoRestore) Kit.toast('Hãy chọn Micro hoặc Loa'); return; }
-  running = true; ui(); notice('');
+  running = true; micPinned = false; pcNeedsMic = false; ui(); notice('');
   try {
     startKeepAlive();
-    await initAudioContext(wantMic ? 'play-and-record' : 'playback');
-    if (!running) return;
-    await keepAwake();
-    if (wantMic) {
-      // Mở micro 1 lần duy nhất và giữ chạy liên tục suốt phiên — KHÔNG bao giờ tự tắt khi rảnh!
-      if (!(await openMic(Boolean(autoRestore)))) {
-        if (autoRestore) { stop(true); return; }
-        if (!wantSpk) { stop(false); return; }
-        wantMic = false;
-        $('micOn').classList.remove('selected');
-        $('micOn').setAttribute('aria-pressed', false);
-        await initAudioContext('playback');
-        Kit.toast('Chưa cấp quyền micro — vẫn phát Loa bình thường');
+    if (wantMic && wantSpk && !autoRestore) {
+      // Nếu trình duyệt đã nhớ quyền 'granted' thì KHÔNG chạm getUserMedia lúc mở -> loa ngoài Media 100% ngay lập tức.
+      const perm = await micPermissionState();
+      if (!running) return;
+      if (perm !== 'granted') {
+        const ok = await warmMicPermission();
+        if (!running) return;
+        if (!ok) {
+          wantMic = false;
+          $('micOn').classList.remove('selected');
+          $('micOn').setAttribute('aria-pressed', false);
+          Kit.toast('Chưa cấp quyền micro — vẫn phát Loa bình thường');
+        }
       }
     }
+    await initAudioContext(wantMic && !wantSpk ? 'play-and-record' : 'playback');
     if (!running) return;
-    setText('micText', wantMic ? 'ok' : '', wantMic ? 'Đang dùng' : 'Tắt');
+    await keepAwake();
+    if (wantMic && !wantSpk) {
+      if (!(await openMic(Boolean(autoRestore)))) { stop(Boolean(autoRestore)); return; }
+      micPinned = true;
+      setText('micText', 'ok', 'Đang dùng');
+    } else {
+      setText('micText', wantMic ? 'wait' : '', wantMic ? 'Chờ app gọi' : 'Tắt');
+      setTimeout(() => { if (running && !micActive) resetPlaybackSession(); }, 150);
+    }
     setText('spkText', '', wantSpk ? 'Chờ âm thanh' : 'Tắt');
     savePrefs(true);
     connect();
@@ -401,7 +438,7 @@ async function start(autoRestore) {
 }
 
 function stop(keepAutoFlag) {
-  running = false; clearTimeout(retryTimer);
+  running = false; micPinned = false; pcNeedsMic = false; clearTimeout(retryTimer);
   const w = ws; ws = null; try { w && w.close(); } catch (e) {}
   closeMic();
   stopKeepAlive();
@@ -415,6 +452,38 @@ function stop(keepAutoFlag) {
 }
 
 /* ------------------------------------------------------------------ kết nối Wi-Fi */
+async function handleCmd(c) {
+  if (c.cmd !== 'mic') return;
+  pcNeedsMic = Boolean(c.on);
+  if (!running || !wantMic) return;
+  if (pcNeedsMic) {
+    if (!micActive || !micAlive()) {
+      if (await openMic(true)) {
+        notice('');
+        setText('micText', 'ok', 'Đang dùng');
+      } else {
+        setText('micText', 'wait', 'Chạm Micro để bật');
+        notice('PC đang cần micro — chạm vào đây để bật micro');
+      }
+    }
+  } else if (!micPinned) {
+    notice('');
+    if (micActive) {
+      closeMic();
+      resetPlaybackSession();
+      if (ctx && ctx.state === 'running') {
+        try {
+          await ctx.suspend();
+          await new Promise((r) => setTimeout(r, 80));
+          resetPlaybackSession();
+          if (ctx && running) await ctx.resume();
+        } catch (e) {}
+      }
+    }
+    setText('micText', 'wait', 'Chờ app gọi');
+  }
+}
+
 function connect() {
   if (!running) return;
   clearTimeout(retryTimer);
@@ -427,7 +496,10 @@ function connect() {
     setText('connText', 'ok', 'Đã kết nối');
   };
   sock.onmessage = (e) => {
-    if (typeof e.data === 'string') return;
+    if (typeof e.data === 'string') {
+      try { handleCmd(JSON.parse(e.data)); } catch (err) {}
+      return;
+    }
     if (!player) return;
     lastSpeakerData = Date.now();
     wake();
@@ -495,7 +567,7 @@ async function openMic(silentFail) {
   const track = micStream.getAudioTracks()[0];
   if (track) {
     track.onended = () => {
-      if (running && wantMic) {
+      if (running && wantMic && (pcNeedsMic || micPinned)) {
         micActive = false;
         setText('micText', 'wait', 'Đang khôi phục');
         if (document.visibilityState === 'visible') recoverMic();
@@ -508,7 +580,7 @@ async function openMic(silentFail) {
 }
 
 async function recoverMic() {
-  if (!running || !wantMic || recoveringMic || (micActive && micAlive())) return;
+  if (!running || !wantMic || (!pcNeedsMic && !micPinned) || recoveringMic || (micActive && micAlive())) return;
   recoveringMic = true;
   try {
     if (await openMic(true)) {
@@ -542,7 +614,7 @@ async function keepAwake() {
 setInterval(() => {
   if (!running || !ctx) return;
   if (ctx.state === 'suspended' || ctx.state === 'interrupted') ctx.resume().catch(() => {});
-  if (wantMic) {
+  if (wantMic && (pcNeedsMic || micPinned)) {
     if (micActive && micAlive()) setText('micText', 'ok', level > 0.05 ? 'Đang thu tiếng' : 'Đang dùng');
     else if (document.visibilityState === 'visible') recoverMic();
   }
@@ -558,14 +630,14 @@ function wake() {
 ['touchstart', 'mousedown', 'keydown'].forEach((ev) => document.addEventListener(ev, () => {
   if (!running) return;
   wake();
-  if (wantMic && (!micActive || !micAlive())) recoverMic();
+  if (wantMic && (pcNeedsMic || micPinned) && (!micActive || !micAlive())) recoverMic();
 }, { passive: true }));
 
 async function onForeground() {
   if (!running) return;
   await keepAwake();
   wake();
-  if (wantMic && (!micActive || !micAlive())) await recoverMic();
+  if (wantMic && (pcNeedsMic || micPinned) && (!micActive || !micAlive())) await recoverMic();
   if (!ws || ws.readyState > 1) { clearTimeout(retryTimer); connect(); }
 }
 
@@ -576,6 +648,14 @@ window.addEventListener('online', () => { if (running && (!ws || ws.readyState >
 $('main').addEventListener('click', () => (running ? stop(false) : start(false)));
 $('micOn').addEventListener('click', () => toggleChip('micOn'));
 $('spkOn').addEventListener('click', () => toggleChip('spkOn'));
+$('notice').addEventListener('click', async () => {
+  if (running && pcNeedsMic && (!micActive || !micAlive())) {
+    if (await openMic(false)) {
+      notice('');
+      setText('micText', 'ok', 'Đang dùng');
+    }
+  }
+});
 
 const saved = loadPrefs();
 if (!window.isSecureContext) notice('Hãy mở bằng link https trên máy tính');
