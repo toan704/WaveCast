@@ -20,6 +20,7 @@ import json
 import os
 import socket
 import ssl
+import struct
 import sys
 import threading
 import time
@@ -33,8 +34,13 @@ import remote  # noqa: E402
 
 PHONE_PORT = 55580
 CONSOLE_PORT = 55581
-VERSION = "2.5"
+UDP_PORT = 55585
+DISCOVERY_PORT = 55586
+VERSION = "3.0"
 PKT_F32 = b"F32\x00"
+UDP_SPK = b"WCS1"
+UDP_MIC = b"WCM1"
+UDP_CTL = b"WCH1"
 
 
 # --------------------------------------------------------------------- tiện ích
@@ -195,9 +201,10 @@ class MicSink:
     để loại bỏ hoàn toàn tiếng rẹc rẹc. Thiếu VB-Cable thì bỏ dữ liệu, không đóng kết nối (R-002).
     """
 
-    def __init__(self, bridge, rate):
+    def __init__(self, bridge, rate, low_latency=False):
         self.bridge = bridge
         self.rate = rate
+        self.low_latency = low_latency
         self.cond = threading.Condition()
         self.cap = max(rate * 2, 16384)
         self.ring = np.zeros(self.cap, dtype=np.float32)
@@ -206,14 +213,21 @@ class MicSink:
         self.avail = 0.0
         self.xfade_from = 0.0
         self.xfade_left = 0
-        self.xfade_total = 128
+        self.xfade_total = 64 if low_latency else 128
         self.closed = threading.Event()
         self.missing_device = False
-        self.start_fill = int(rate * 0.06)
-        self.target_fill = int(rate * 0.07)
-        self.lo_fill = int(rate * 0.035)
-        self.hi_fill = int(rate * 0.13)
-        self.max_fill = int(rate * 0.24)
+        if low_latency:
+            self.start_fill = int(rate * 0.025)   # 25 ms prime cho UDP siêu trễ thấp
+            self.target_fill = int(rate * 0.030)
+            self.lo_fill = int(rate * 0.015)
+            self.hi_fill = int(rate * 0.060)
+            self.max_fill = int(rate * 0.110)
+        else:
+            self.start_fill = int(rate * 0.06)
+            self.target_fill = int(rate * 0.07)
+            self.lo_fill = int(rate * 0.035)
+            self.hi_fill = int(rate * 0.13)
+            self.max_fill = int(rate * 0.24)
         self.dc_offset = 0.0
         threading.Thread(target=self._run, daemon=True).start()
 
@@ -226,14 +240,7 @@ class MicSink:
             samples[over] = np.sign(samples[over]) * (0.85 + 0.15 * np.tanh((abs_s[over] - 0.85) / 0.15))
         return samples
 
-    def feed(self, data):
-        if self.closed.is_set() or self.missing_device or not data:
-            return
-        raw = data[4:] if (len(data) >= 4 and data[:4] == PKT_F32) else data
-        usable = len(raw) & ~3
-        if not usable:
-            return
-        samples = np.frombuffer(raw[:usable], dtype="<f4").copy()
+    def _feed_samples(self, samples):
         n = len(samples)
         if not n:
             return
@@ -272,6 +279,24 @@ class MicSink:
                 self.r = (self.r + drop) % self.cap
                 self.avail -= drop
             self.cond.notify()
+
+    def feed(self, data):
+        if self.closed.is_set() or self.missing_device or not data:
+            return
+        raw = data[4:] if (len(data) >= 4 and data[:4] == PKT_F32) else data
+        usable = len(raw) & ~3
+        if not usable:
+            return
+        self._feed_samples(np.frombuffer(raw[:usable], dtype="<f4").copy())
+
+    def feed_pcm16(self, data):
+        if self.closed.is_set() or self.missing_device or not data:
+            return
+        usable = len(data) & ~1
+        if not usable:
+            return
+        samples = np.frombuffer(data[:usable], dtype="<i2").astype(np.float32) * (1.0 / 32768.0)
+        self._feed_samples(samples)
 
     def close(self):
         self.closed.set()
@@ -313,8 +338,8 @@ class MicSink:
             self.missing_device = True
             self.bridge.set_status("mic", "error", "Thiếu VB-Cable")
             return
-        frame = max(128, self.rate // 100)           # 10 ms mỗi nhịp phát
-        wasapi_buf = max(frame * 8, int(self.rate * 0.12))  # bộ đệm WASAPI 120 ms tránh hụt mẫu
+        frame = max(128, self.rate // 100)  # 10 ms = đúng chu kỳ chuẩn của Windows WASAPI shared-mode (480 mẫu @ 48 kHz)
+        wasapi_buf = max(frame * 5, int(self.rate * (0.05 if self.low_latency else 0.12)))
         started = False
         fade_in = 0
         last_sample = 0.0
@@ -384,6 +409,7 @@ class Bridge:
         self.on_show = None
         self.tunnel = remote.CloudflareTunnel(self.log)
         self.public = remote.PublicIP()
+        self.udp = UdpAudioBridge(self)
         self._lock = threading.Lock()
 
     # ------------------------------------------------------------ trạng thái
@@ -420,6 +446,7 @@ class Bridge:
             "version": VERSION,
             "hostname": self.hostname,
             "phone_url": self.phone_url,
+            "udp_port": UDP_PORT,
             "ips": local_ips(),
             "vbcable": any("cable input" in n.lower() for n in speakers),
             "loopback_warning": lb_warn,
@@ -486,6 +513,7 @@ class Bridge:
         self._loop_ready = threading.Event()
         threading.Thread(target=self._run_loop, daemon=True).start()
         self._loop_ready.wait(15)
+        self.udp.start()
         self.apply_tunnel()
 
     def apply_tunnel(self):
@@ -496,6 +524,7 @@ class Bridge:
 
     def shutdown(self):
         self.stop_event.set()
+        self.udp.stop()
         self.tunnel.stop()
         set_timer_resolution(False)
 
@@ -865,6 +894,307 @@ class PhoneSession:
                         loop.call_soon_threadsafe(self._enqueue_speaker, spk_q, pcm)
         except Exception:  # noqa: BLE001
             pass
+
+
+# --------------------------------------------------- máy chủ UDP độ trễ thấp (Android Native)
+class UdpAudioBridge:
+    """Truyền âm thanh hai chiều qua UDP 55585 (gói 5 ms dưới MTU, độ trễ ~15-25 ms) + phát hiện tự động LAN 55586.
+
+    Giao thức (header 8 byte = 4 byte magic + uint32 little-endian seq):
+      - WCS1: PC -> Android (48 kHz Stereo 16-bit PCM, 240 mẫu = 5 ms = 960 byte)
+      - WCM1: Android -> PC (48 kHz Mono 16-bit PCM, 240 mẫu = 5 ms = 480 byte)
+      - WCH1: JSON điều khiển (hello / ack / discover / bye)
+    """
+
+    RATE = 48000
+    BLOCK = 240           # 5 ms @ 48 kHz (968 byte stereo / 488 byte mono -> không phân mảnh MTU)
+    SILENCE = 0.0001
+    SPEAKER_HANG = 2.0
+    CLIENT_TIMEOUT = 5.0
+
+    def __init__(self, bridge):
+        self.bridge = bridge
+        self.sock = None
+        self.stop_event = threading.Event()
+        self.lock = threading.Lock()
+        self.clients = {}  # (ip, port) -> dict(device, mic, speaker, rate, last_seen, sink, pid)
+        self._has_speaker_client = threading.Event()
+
+    def start(self):
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            try:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 262144)
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 262144)
+            except OSError:
+                pass
+            s.bind(("0.0.0.0", UDP_PORT))
+            s.settimeout(0.5)
+            self.sock = s
+        except OSError as e:
+            self.bridge.log(f"Không mở được cổng UDP {UDP_PORT}: {e}")
+            return
+        threading.Thread(target=self._recv_loop, daemon=True).start()
+        threading.Thread(target=self._speaker_loop, daemon=True).start()
+        threading.Thread(target=self._beacon_loop, daemon=True).start()
+        self.bridge.log(f"Android Native UDP sẵn sàng (cổng {UDP_PORT}, tự tìm PC cổng {DISCOVERY_PORT})")
+
+    def stop(self):
+        self.stop_event.set()
+        self._has_speaker_client.set()
+        with self.lock:
+            for c in list(self.clients.values()):
+                if c.get("sink"):
+                    c["sink"].close()
+                self.bridge.phones.pop(c["pid"], None)
+            self.clients.clear()
+        if self.sock:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+
+    def _send_ctl(self, addr, obj):
+        if not self.sock:
+            return
+        try:
+            payload = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.sock.sendto(UDP_CTL + struct.pack("<I", 0) + payload, addr)
+        except OSError:
+            pass
+
+    def _refresh_speaker_flag(self):
+        if any(c["speaker"] for c in self.clients.values()):
+            self._has_speaker_client.set()
+        else:
+            self._has_speaker_client.clear()
+
+    def _drop_client(self, addr, reason=""):
+        c = self.clients.pop(addr, None)
+        if not c:
+            return
+        if c.get("sink"):
+            c["sink"].close()
+        self.bridge.phones.pop(c["pid"], None)
+        self._refresh_speaker_flag()
+        self.bridge.log(f"{c['device']} ({addr[0]}) đã ngắt UDP" + (f" ({reason})" if reason else ""))
+        if not self.bridge.phones:
+            self.bridge.set_status("mic", "idle", "Chưa kết nối")
+            self.bridge.set_status("speaker", "idle", "Chưa kết nối")
+            self.bridge.mic_level = 0.0
+
+    def _reap_stale(self):
+        now = time.monotonic()
+        with self.lock:
+            stale = [a for a, c in self.clients.items() if now - c["last_seen"] > self.CLIENT_TIMEOUT]
+            for a in stale:
+                self._drop_client(a, "mất tín hiệu")
+
+    def _handle_ctl(self, addr, raw_json):
+        try:
+            msg = json.loads(raw_json.decode("utf-8", errors="ignore"))
+        except Exception:  # noqa: BLE001
+            return
+        cmd = msg.get("cmd")
+        if cmd == "discover":
+            ips = local_ips()
+            self._send_ctl(addr, {
+                "cmd": "beacon",
+                "app": "WaveCast",
+                "v": VERSION,
+                "host": self.bridge.hostname,
+                "port": UDP_PORT,
+                "ip": ips[0] if ips else "",
+            })
+            return
+        if cmd == "bye":
+            with self.lock:
+                self._drop_client(addr)
+            return
+        if cmd == "hello":
+            device = str(msg.get("device", "Android"))[:40] or "Android"
+            want_mic = bool(msg.get("mic", True))
+            want_spk = bool(msg.get("speaker", True))
+            rate = int(msg.get("rate", self.RATE))
+            if not 16000 <= rate <= 48000:
+                rate = self.RATE
+            now = time.monotonic()
+            with self.lock:
+                # Nếu cùng IP đổi cổng UDP (Android vừa khởi động lại dịch vụ), dọn phiên cũ trước
+                old_same_ip = [a for a in self.clients if a[0] == addr[0] and a != addr]
+                for oa in old_same_ip:
+                    self._drop_client(oa, "kết nối mới")
+                c = self.clients.get(addr)
+                if c is None:
+                    pid = f"udp:{addr[0]}:{addr[1]}"
+                    sink = MicSink(self.bridge, rate, low_latency=True) if want_mic else None
+                    c = {"device": device, "mic": want_mic, "speaker": want_spk,
+                         "rate": rate, "last_seen": now, "sink": sink, "pid": pid}
+                    self.clients[addr] = c
+                    self.bridge.phones[pid] = {
+                        "ip": addr[0], "device": f"{device} (Android UDP)",
+                        "mic": want_mic, "speaker": want_spk,
+                    }
+                    self.bridge.log(f"{device} ({addr[0]}) đã kết nối Android UDP")
+                    if want_mic and sink and not sink.missing_device:
+                        self.bridge.set_status("mic", "ok", "Đang dùng")
+                    elif not want_mic:
+                        self.bridge.set_status("mic", "idle", "Tắt")
+                    if want_spk:
+                        self.bridge.set_status("speaker", "wait", "Chờ âm thanh")
+                    else:
+                        self.bridge.set_status("speaker", "idle", "Tắt")
+                else:
+                    c["last_seen"] = now
+                    c["device"] = device
+                    if c["mic"] != want_mic:
+                        c["mic"] = want_mic
+                        if want_mic and (c["sink"] is None or c["sink"].closed.is_set()):
+                            c["sink"] = MicSink(self.bridge, rate, low_latency=True)
+                            if not c["sink"].missing_device:
+                                self.bridge.set_status("mic", "ok", "Đang dùng")
+                        elif not want_mic and c["sink"]:
+                            c["sink"].close()
+                            c["sink"] = None
+                            self.bridge.set_status("mic", "idle", "Tắt")
+                            self.bridge.mic_level = 0.0
+                    c["speaker"] = want_spk
+                    self.bridge.phones[c["pid"]] = {
+                        "ip": addr[0], "device": f"{device} (Android UDP)",
+                        "mic": want_mic, "speaker": want_spk,
+                    }
+                self._refresh_speaker_flag()
+            self._send_ctl(addr, {"cmd": "ack", "host": self.bridge.hostname, "v": VERSION, "rate": self.RATE})
+
+    def _recv_loop(self):
+        last_reap = time.monotonic()
+        while not self.stop_event.is_set() and self.sock:
+            try:
+                data, addr = self.sock.recvfrom(4096)
+            except socket.timeout:
+                if time.monotonic() - last_reap >= 1.0:
+                    last_reap = time.monotonic()
+                    self._reap_stale()
+                continue
+            except OSError:
+                break
+            if len(data) < 8:
+                continue
+            tag = data[:4]
+            payload = data[8:]
+            if tag == UDP_MIC:
+                with self.lock:
+                    c = self.clients.get(addr)
+                    if c is not None:
+                        c["last_seen"] = time.monotonic()
+                        sink = c.get("sink")
+                        if c["mic"] and (sink is None or sink.closed.is_set()):
+                            sink = MicSink(self.bridge, c["rate"], low_latency=True)
+                            c["sink"] = sink
+                    else:
+                        sink = None
+                if sink is not None:
+                    sink.feed_pcm16(payload)
+                    if not sink.missing_device and self.bridge.status["mic"][0] != "ok":
+                        self.bridge.set_status("mic", "ok", "Đang dùng")
+            elif tag == UDP_CTL:
+                self._handle_ctl(addr, payload)
+            if time.monotonic() - last_reap >= 1.5:
+                last_reap = time.monotonic()
+                self._reap_stale()
+
+    @staticmethod
+    def _encode_pcm16_stereo(data):
+        if data.ndim == 1:
+            arr = np.column_stack((data, data))
+        elif data.shape[1] == 1:
+            arr = np.repeat(data, 2, axis=1)
+        else:
+            arr = data[:, :2]
+        pcm = np.rint(np.clip(arr, -1.0, 1.0) * 32767.0).astype("<i2")
+        return np.ascontiguousarray(pcm).tobytes()
+
+    def _speaker_loop(self):
+        com_init()
+        wasapi_buf = self.BLOCK * 8  # 40 ms WASAPI buffer (4 chu kỳ 10 ms chuẩn Windows, không hụt mẫu)
+        seq = 0
+        while not self.stop_event.is_set():
+            self._has_speaker_client.wait(0.5)
+            if self.stop_event.is_set() or not self._has_speaker_client.is_set():
+                continue
+            try:
+                spk, warn = find_loopback_speaker(self.bridge.settings["loopback"], self.bridge.settings["mic_out"])
+                if spk is None:
+                    if warn:
+                        self.bridge.set_status("speaker", "error", warn)
+                    self.stop_event.wait(1.0)
+                    continue
+                src = sc.get_microphone(id=str(spk.id), include_loopback=True)
+                last_sound = 0.0
+                sending = False
+                with src.recorder(samplerate=self.RATE, channels=src.channels, blocksize=wasapi_buf) as rec:
+                    while not self.stop_event.is_set() and self._has_speaker_client.is_set():
+                        data = rec.record(numframes=self.BLOCK)
+                        now = time.monotonic()
+                        if float(np.max(np.abs(data))) > self.SILENCE:
+                            last_sound = now
+                        active = (now - last_sound) < self.SPEAKER_HANG
+                        if active != sending:
+                            was_sending = sending
+                            sending = active
+                            self.bridge.set_status("speaker", "ok" if active else "wait",
+                                                   "Đang phát" if active else "Chờ âm thanh")
+                            if was_sending and not active:
+                                ramp = np.linspace(1.0, 0.0, len(data), dtype=np.float32)
+                                tail = data * (ramp[:, None] if data.ndim == 2 else ramp)
+                                pkt = UDP_SPK + struct.pack("<I", seq & 0xFFFFFFFF) + self._encode_pcm16_stereo(tail)
+                                seq += 1
+                                self._broadcast_audio(pkt)
+                                continue
+                        if not active:
+                            continue
+                        pkt = UDP_SPK + struct.pack("<I", seq & 0xFFFFFFFF) + self._encode_pcm16_stereo(data)
+                        seq += 1
+                        self._broadcast_audio(pkt)
+            except Exception:  # noqa: BLE001
+                self.stop_event.wait(0.5)
+
+    def _broadcast_audio(self, pkt):
+        if not self.sock:
+            return
+        with self.lock:
+            targets = [a for a, c in self.clients.items() if c["speaker"]]
+        for addr in targets:
+            try:
+                self.sock.sendto(pkt, addr)
+            except OSError:
+                pass
+
+    def _beacon_loop(self):
+        """Phát gói UDP broadcast mỗi 1.5 giây để Android tự tìm lại PC ngay cả khi IP đổi sau khi khởi động lại."""
+        while not self.stop_event.is_set() and self.sock:
+            ips = local_ips()
+            payload = json.dumps({
+                "app": "WaveCast",
+                "v": VERSION,
+                "host": self.bridge.hostname,
+                "port": UDP_PORT,
+                "ip": ips[0] if ips else "",
+            }, ensure_ascii=False).encode("utf-8")
+            targets = {"255.255.255.255"}
+            for ip in ips:
+                parts = ip.split(".")
+                if len(parts) == 4:
+                    targets.add(f"{parts[0]}.{parts[1]}.{parts[2]}.255")
+            for dst in targets:
+                try:
+                    self.sock.sendto(payload, (dst, DISCOVERY_PORT))
+                except OSError:
+                    pass
+            self.stop_event.wait(1.5)
 
 
 # ------------------------------------------------------------- chứng chỉ HTTPS

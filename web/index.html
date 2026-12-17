@@ -199,21 +199,8 @@ const ICON_STOP = '<path d="M6 6h12v12H6z"/>';
 const PREFS_KEY = 'pab_prefs_v1';
 const workletUrl = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
 
-function makeSilentWavUrl() {
-  const sr = 8000, samples = sr, dataSize = samples * 2;
-  const buf = new ArrayBuffer(44 + dataSize);
-  const v = new DataView(buf);
-  const s = (off, str) => { for (let i = 0; i < str.length; i++) v.setUint8(off + i, str.charCodeAt(i)); };
-  s(0, 'RIFF'); v.setUint32(4, 36 + dataSize, true); s(8, 'WAVE');
-  s(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
-  v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
-  s(36, 'data'); v.setUint32(40, dataSize, true);
-  return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
-}
-const silentWavUrl = makeSilentWavUrl();
-
 let running = false, ctx = null, ws = null, micStream = null, micNodes = null, player = null;
-let keepAliveEl = null, wakeLock = null, wantMic = true, wantSpk = true, micActive = false;
+let wakeLock = null, wantMic = true, wantSpk = true, micActive = false;
 let micPinned = false, pcNeedsMic = false;
 let pendingLog = '', lastSpeakerData = 0, retryTimer = 0, level = 0, recoveringMic = false;
 
@@ -285,21 +272,6 @@ function enterRecordSession() {
   if (navigator.audioSession) {
     try { navigator.audioSession.type = 'play-and-record'; } catch (e) {}
   }
-}
-
-function startKeepAlive() {
-  if (!keepAliveEl) {
-    keepAliveEl = new Audio(silentWavUrl);
-    keepAliveEl.loop = true;
-    keepAliveEl.playsInline = true;
-    keepAliveEl.setAttribute('playsinline', '');
-    keepAliveEl.volume = 0.01;
-  }
-  keepAliveEl.play().catch(() => {});
-}
-
-function stopKeepAlive() {
-  if (keepAliveEl) { try { keepAliveEl.pause(); keepAliveEl.currentTime = 0; } catch (e) {} }
 }
 
 async function initAudioContext(sessionType) {
@@ -401,7 +373,6 @@ async function start(autoRestore) {
   if (!wantMic && !wantSpk) { if (!autoRestore) Kit.toast('Hãy chọn Micro hoặc Loa'); return; }
   running = true; micPinned = false; pcNeedsMic = false; ui(); notice('');
   try {
-    startKeepAlive();
     if (wantMic && wantSpk && !autoRestore) {
       // Nếu trình duyệt đã nhớ quyền 'granted' thì KHÔNG chạm getUserMedia lúc mở -> loa ngoài Media 100% ngay lập tức.
       const perm = await micPermissionState();
@@ -441,7 +412,6 @@ function stop(keepAutoFlag) {
   running = false; micPinned = false; pcNeedsMic = false; clearTimeout(retryTimer);
   const w = ws; ws = null; try { w && w.close(); } catch (e) {}
   closeMic();
-  stopKeepAlive();
   if (ctx) { ctx.close().catch(() => {}); ctx = null; }
   player = null;
   if (navigator.audioSession) { try { navigator.audioSession.type = 'playback'; navigator.audioSession.type = 'auto'; } catch (e) {} }
@@ -624,7 +594,6 @@ setInterval(() => {
 
 function wake() {
   if (ctx && (ctx.state === 'suspended' || ctx.state === 'interrupted')) ctx.resume().catch(() => {});
-  if (running && keepAliveEl && keepAliveEl.paused) keepAliveEl.play().catch(() => {});
 }
 
 ['touchstart', 'mousedown', 'keydown'].forEach((ev) => document.addEventListener(ev, () => {

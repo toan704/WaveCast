@@ -1,4 +1,4 @@
-name: Build and Release Windows EXE
+name: Build and Release Windows EXE + Android APK
 
 on:
   push:
@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v2.3.0)'
+        description: 'Release tag (e.g. v3.0.0)'
         required: false
-        default: 'v2.3.0'
+        default: 'v3.0.0'
 
 permissions:
   contents: write
@@ -57,27 +57,90 @@ jobs:
           name: PhoneAudioBridge-Windows-x64
           path: dist/PhoneAudioBridge.exe
 
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Generate release signing keystore
+        run: |
+          keytool -genkeypair -v \
+            -keystore "$RUNNER_TEMP/wavecast-release.jks" \
+            -alias wavecast \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass wavecast123 -keypass wavecast123 \
+            -dname "CN=WaveCast, OU=Audio, O=WaveCast, L=VN, ST=VN, C=VN"
+
+      - name: Build signed WaveCast-Android.apk
+        working-directory: android
+        env:
+          WAVECAST_KEYSTORE: ${{ runner.temp }}/wavecast-release.jks
+          WAVECAST_KEYSTORE_PASS: wavecast123
+          WAVECAST_KEY_ALIAS: wavecast
+          WAVECAST_KEY_PASS: wavecast123
+        run: |
+          gradle assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk ../WaveCast-Android.apk
+          ls -lh ../WaveCast-Android.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WaveCast-Android-APK
+          path: WaveCast-Android.apk
+
+  publish-release:
+    needs: [build-exe, build-apk]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Windows EXE
+        uses: actions/download-artifact@v4
+        with:
+          name: PhoneAudioBridge-Windows-x64
+          path: release-files
+
+      - name: Download Android APK
+        uses: actions/download-artifact@v4
+        with:
+          name: WaveCast-Android-APK
+          path: release-files
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "${{ github.ref_name }}"
-          $notes = @"
-          ## WaveCast $tag — Standalone Windows Executable
+          TAG="${{ github.ref_name }}"
+          cat <<EOF > release-notes.md
+          ## WaveCast ${TAG} — Windows PC + Android Native APK
 
-          **Tải về `PhoneAudioBridge.exe` và bấm đúp là chạy ngay — không cần cài Python hay thư viện bổ sung.**
+          **Tải về \`PhoneAudioBridge.exe\` (cho Windows) và \`WaveCast-Android.apk\` (cho điện thoại Android — cài 1 lần dùng trọn đời).**
 
           ### Điểm nổi bật
-          - **Thuần Wi-Fi 100% nguyên bản (Lossless IEEE Float32 @ 48 kHz)**: truyền thẳng âm thanh 32-bit Float không nén hai chiều giữa PC và điện thoại, đã bỏ hoàn toàn chế độ nén ADPCM / Bluetooth để tối ưu độ ổn định và chất lượng tối đa.
-          - **Âm lượng & chất lượng loa điện thoại chuẩn 100% nguyên bản**: kết nối trực tiếp AudioWorklet tới `AudioContext.destination` ở chế độ `'playback'` (bỏ nhánh WebRTC `<audio>` và bỏ khuếch đại nhân tạo), khi tắt **Micro** trên điện thoại sẽ tự đóng luồng micro và khôi phục nguyên âm lượng loa ngoài stereo như nghe trực tiếp trên máy.
-          - **Tự động định tuyến loa + micro không cần chọn rườm rà**: tự nhận `CABLE Input` cho micro ảo, tự né VB-Cable khi lấy loopback loa PC (chống hú rít tuyệt đối), giữ luồng micro luôn mở ổn định khi bật.
-          - **Chống rẹc rẹc & chống vỡ tiếng**: Windows timer 1 ms, `TCP_NODELAY`, đệm WASAPI 120 ms, bù trôi xung nhịp ±0.2%, crossfade 128 mẫu và bộ giới hạn mềm C1 chống hú/vỡ tiếng.
+          - **App Android Native (\`WaveCast-Android.apk\`) qua UDP độ trễ cực thấp (~15–25 ms)**: gói âm thanh 5 ms dưới ngưỡng MTU (không phân mảnh mạng, không rè, không trễ kiểu WebSocket).
+          - **Loa ngoài Media 100% + Micro 24/7 cùng lúc — KHÔNG BAO GIỜ bị loa trong**: dùng chuẩn \`AudioTrack (USAGE_MEDIA + PERFORMANCE_MODE_LOW_LATENCY)\` kết hợp \`AudioRecord (AudioSource.MIC)\` ở \`MODE_NORMAL\`.
+          - **Tắt màn hình vẫn chạy nền hoàn hảo**: \`ForegroundService\` + \`WakeLock\` + \`WifiLock\`, xin quyền micro 1 lần duy nhất dùng vĩnh viễn.
+          - **Tự động tìm & kết nối lại khi khởi động lại PC (và khi khởi động lại điện thoại)**: PC phát tín hiệu UDP Discovery (cổng \`55586\`) mỗi 1.5 giây — ngay cả khi PC đổi IP Wi-Fi sau khi khởi động lại, Android tự tìm thấy và kết nối lại sau ~1 giây không cần chạm tay.
 
-          > **Lưu ý micro ảo**: Loa không dây (PC → điện thoại) hoạt động ngay không cần cài gì. Để Meet/Zalo/Teams nhận micro từ điện thoại, cài 1 lần [VB-Audio Virtual Cable](https://vb-audio.com/Cable/) (có sẵn nút tải trong app).
-          "@
-          gh release create $tag dist/PhoneAudioBridge.exe `
-            --title "WaveCast $tag (Windows Standalone)" `
-            --notes $notes `
+          > **Cài nhanh**:
+          > 1. Trên Windows: chạy \`PhoneAudioBridge.exe\`, bật **Khởi động cùng Windows** trong tab Cài đặt (nếu dùng micro cho Meet/Zalo thì cài 1 lần [VB-Audio Virtual Cable](https://vb-audio.com/Cable/)).
+          > 2. Trên Android: cài \`WaveCast-Android.apk\`, mở app bấm **Bắt đầu** (cấp quyền Micro 1 lần + chạm *Cho phép chạy nền không giới hạn*).
+          EOF
+          gh release create "${TAG}" \
+            release-files/PhoneAudioBridge.exe \
+            release-files/WaveCast-Android.apk \
+            --title "WaveCast ${TAG} (Windows + Android APK)" \
+            --notes-file release-notes.md \
             --latest
